@@ -90,8 +90,8 @@ within seconds, and the camera feels good in the hand.
   - Double-tap on the background for an eased reset.
 - [x] Minimal UI: empty-state card, upload button, progress, errors and picker.
       Functional and on-palette, but not yet polished.
-- [ ] Deploy channel working: GitHub Pages on every push to `main` (D-009). The
-      workflow is in place; this is checked off once the first deploy is live.
+- [x] Deploy channel working: GitHub Pages on every push to `main` (D-009), live at
+      https://hafizh16.github.io/kokoro/.
 
 **Tests**
 
