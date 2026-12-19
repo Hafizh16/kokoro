@@ -417,6 +417,57 @@
   padding-left: 18px;
 }
 
+/* Capabilities card */
+
+.caps__list {
+  display: grid;
+  gap: 10px;
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.caps__row {
+  display: grid;
+  grid-template-columns: 18px 1fr;
+  gap: 10px;
+  align-items: start;
+}
+
+.caps__row > svg {
+  margin-top: 2px;
+  color: var(--accent);
+}
+
+.caps__row--degraded > svg {
+  color: var(--ink-3);
+}
+
+.caps__text {
+  display: grid;
+  gap: 1px;
+}
+
+.caps__label {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.caps__detail {
+  color: var(--ink-2);
+  font-size: 13px;
+}
+
+.settings {
+  display: grid;
+  gap: 8px;
+}
+
+.settings .btn {
+  justify-self: start;
+  margin-top: 4px;
+}
+
 /* Switch */
 
 .switch {

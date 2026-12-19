@@ -1,6 +1,9 @@
 import { disposeMmdModel } from '@yohawing/three-mmd-loader';
-import { Raycaster, Vector2, type Intersection, type Object3D } from 'three';
+import { Quaternion, Raycaster, Vector2, Vector3, type Intersection, type Object3D } from 'three';
 import { attachPointerInput } from '../input/pointerInput';
+import { Attention } from '../life/attention';
+import { Life, type LifeCapabilities } from '../life/Life';
+import type { LookPose } from '../life/lookAt';
 import { openUpload, type OpenedUpload, type UploadFile } from '../loading/archive';
 import { asKokoroError, KokoroError } from '../loading/errors';
 import { LoadCancelled, loadCharacter, phaseProgress, type LoadedCharacter } from '../loading/loadModel';
@@ -9,18 +12,41 @@ import { clearSession, loadSession, rememberEnabled, saveSession, setRememberEna
 import { openZip } from '../loading/zip/zipSource';
 import { CharacterRig } from '../rig/CharacterRig';
 import { CameraRig } from '../stage/CameraRig';
-import { measureFraming } from '../stage/framing';
+import { eyeCenter, measureFraming } from '../stage/framing';
+import { Rng } from '../motion/rng';
 import { Stage } from '../stage/Stage';
 import { mountDebugOverlay } from '../ui/debug';
-import { Ui } from '../ui/Ui';
+import { Ui, type CapabilityRow } from '../ui/Ui';
 
 export type AppPhase = 'empty' | 'loading' | 'ready' | 'error';
 
 interface Current {
   readonly character: LoadedCharacter;
   readonly rig: CharacterRig;
+  readonly life: Life;
+  readonly eyes: Vector3;
   readonly files: readonly UploadFile[];
   remembered: boolean;
+  settled: boolean;
+}
+
+const RAD = 180 / Math.PI;
+const PHYSICS_KEY = 'kokoro.physics';
+
+/** Life-engine state for tests and the debug overlay; angles in degrees. */
+export interface LifeProbe {
+  readonly blinks: number;
+  readonly doubles: number;
+  readonly blinkValue: number;
+  readonly breathBpm: number;
+  readonly side: number;
+  readonly attention: string;
+  readonly aim: { yaw: number; pitch: number };
+  readonly look: LookPose;
+  readonly capabilities: LifeCapabilities;
+  readonly springs: number;
+  readonly physics: boolean;
+  readonly engine: 'bullet' | 'none';
 }
 
 /** State exposed to end-to-end tests and the debug overlay. */
@@ -41,9 +67,67 @@ export interface KokoroProbe {
   camera: () => ReturnType<CameraRig['state']>;
   snapshot: () => string;
   quality: () => { dpr: number; tier: string; frameMs: number };
+  life: () => LifeProbe | null;
+  /** World-space position and facing (+Z of the bone) of a mapped bone. */
+  bone: (channel: string) => { position: [number, number, number]; forward: [number, number, number] } | null;
+  /** Test hook: start a weight shift now. */
+  shiftWeight: () => void;
 }
 
 const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+
+function physicsHint(current: Current): string {
+  const physics = current.character.physics;
+  if (physics.engine === 'bullet') return `Real physics on ${physics.summary?.dynamicBodies ?? 0} bodies, plus springs where it has none.`;
+  const chains = current.life.springs.chains.length;
+  if (chains > 0) return `Spring motion on ${chains} hair and ribbon chain${chains === 1 ? '' : 's'}.`;
+  return 'This model has no hair or cloth bones to move.';
+}
+
+function describeCapabilities(current: Current): CapabilityRow[] {
+  const caps = current.life.capabilities;
+  const physics = current.character.physics;
+  const rows: CapabilityRow[] = [];
+  rows.push(
+    caps.blink === 'blink'
+      ? { label: 'Blinking', detail: 'Uses the まばたき morph.', ok: true }
+      : caps.blink
+        ? { label: 'Blinking', detail: `No まばたき morph; blinks with the ${caps.blink === 'blink-pair' ? 'left and right blink' : 'wink'} morphs.`, ok: true }
+        : { label: 'Blinking', detail: 'No blink or wink morphs, so she can’t blink.', ok: false },
+  );
+  rows.push(
+    caps.eyes
+      ? { label: 'Eye movement', detail: caps.eyes === 'both' ? 'Both eyes move together through 両目.' : 'Each eye bone turns on its own.', ok: true }
+      : { label: 'Eye movement', detail: 'No eye bones; her head does all the looking.', ok: false },
+  );
+  rows.push(
+    caps.head
+      ? { label: 'Looking at you', detail: caps.neck ? 'Head, neck and upper body share the turn.' : 'Head only; no neck bone.', ok: true }
+      : { label: 'Looking at you', detail: 'No head bone found.', ok: false },
+  );
+  rows.push(caps.breathing ? { label: 'Breathing', detail: 'Chest and shoulders.', ok: true } : { label: 'Breathing', detail: 'No upper-body bone.', ok: false });
+  rows.push(
+    caps.weightShift === 'ik'
+      ? { label: 'Weight shifts', detail: 'Leg IK keeps her feet planted.', ok: true }
+      : caps.weightShift === 'sway'
+        ? { label: 'Weight shifts', detail: 'No leg IK, so a gentle sway instead.', ok: false }
+        : { label: 'Weight shifts', detail: 'No hip or spine bones.', ok: false },
+  );
+  if (physics.engine === 'bullet') {
+    rows.push({ label: 'Hair and cloth', detail: `Bullet physics on ${physics.summary?.dynamicBodies ?? 0} bodies.`, ok: true });
+  } else if (caps.secondaryChains > 0) {
+    rows.push({
+      label: 'Hair and cloth',
+      detail: physics.problem
+        ? `Physics couldn’t start (${physics.problem}); spring motion on ${caps.secondaryChains} chains instead.`
+        : `No physics bodies; spring motion on ${caps.secondaryChains} hair and ribbon chains.`,
+      ok: physics.problem === null,
+    });
+  } else {
+    rows.push({ label: 'Hair and cloth', detail: 'No physics bodies or hair bones found.', ok: false });
+  }
+  return rows;
+}
 
 export class App {
   private readonly stage: Stage;
@@ -58,6 +142,8 @@ export class App {
   private readonly raycaster = new Raycaster();
   private readonly ndc = new Vector2();
   private pinching = false;
+  private physicsOn = localStorage.getItem(PHYSICS_KEY) !== 'off';
+  private readonly attention = new Attention(new Rng());
   readonly probe: KokoroProbe;
 
   constructor(stageEl: HTMLElement, uiEl: HTMLElement) {
@@ -71,12 +157,18 @@ export class App {
       onRememberChange: (on) => {
         void this.setRemember(on);
       },
+      onPhysicsChange: (on) => {
+        this.setPhysics(on);
+      },
       onDismissError: () => {
         this.backToCurrent();
       },
     });
     this.ui.onModelButton = () => {
       this.openModelSheet();
+    };
+    this.ui.onSettingsButton = () => {
+      this.openSettingsSheet();
     };
 
     this.stage = new Stage(stageEl, {
@@ -105,6 +197,11 @@ export class App {
       camera: () => this.cameraRig.state(),
       snapshot: () => this.stage.snapshot(),
       quality: () => ({ dpr: this.stage.quality.dpr, tier: this.stage.quality.tier, frameMs: this.stage.quality.frameMs }),
+      life: () => this.lifeProbe(),
+      bone: (channel) => this.boneProbe(channel),
+      shiftWeight: () => {
+        this.current?.life.weight.shiftNow();
+      },
     };
 
     attachPointerInput(this.stage.renderer.domElement, {
@@ -114,6 +211,12 @@ export class App {
       },
       onWheel: (deltaY) => {
         this.cameraRig.zoom(Math.exp(-deltaY * 0.0015));
+      },
+      onHover: (x, y) => {
+        if (this.phase === 'ready') this.lookAtScreen(x, y);
+      },
+      onHoverEnd: () => {
+        this.attention.release();
       },
     });
 
@@ -232,11 +335,17 @@ export class App {
       this.stage.remove(previous.character.model.root);
       disposeMmdModel(previous.character.model);
     }
-    this.current = { character, rig, files, remembered: false };
     const root = character.model.root;
     this.stage.add(root);
 
     const framing = measureFraming(root, character.model.mesh, rig.boneMap);
+    const eyes = eyeCenter(character.model.mesh, rig.boneMap, framing);
+    const bullet = character.physics.engine === 'bullet';
+    const physicsBones = new Set(bullet ? character.model.rigidBodies.filter((b) => b.mode === 'dynamic' || b.mode === 'dynamicBone').map((b) => b.boneIndex) : []);
+    const life = new Life(rig, { eyeOrigin: eyes, height: framing.height - framing.floor, physicsBones });
+    life.springs.enabled = this.physicsOn;
+    rig.physicsEnabled = this.physicsOn;
+    this.current = { character, rig, life, eyes, files, remembered: false, settled: false };
     this.cameraRig.frame(framing, this.stage.aspect, true);
     const width = Math.max(framing.height - framing.floor, 1) * 0.3;
     this.stage.placeShadow(framing.centerX, framing.centerZ, framing.floor, width, width * 0.55);
@@ -327,9 +436,34 @@ export class App {
       textures: { resolved: character.textures.resolved, missing: character.textures.missing },
       driver: rig.driverKind,
       diagnostics: character.diagnostics,
-      remembered: current.remembered,
+      capabilities: describeCapabilities(current),
+      chains: current.life.springs.chains.map((c) => {
+        const bones = character.model.bones;
+        const first = bones[c.bones[0] ?? -1]?.name ?? '?';
+        const last = bones[c.bones.at(-1) ?? -1]?.name ?? '?';
+        return `${first} → ${last} (${c.bones.length} bones)`;
+      }),
+    });
+  }
+
+  private openSettingsSheet(): void {
+    const current = this.current;
+    this.ui.showSettingsSheet({
+      physicsOn: this.physicsOn,
+      physicsHint: current ? physicsHint(current) : 'Hair and ribbons sway as she moves.',
+      remembered: current?.remembered ?? false,
       rememberOn: rememberEnabled(),
     });
+  }
+
+  private setPhysics(on: boolean): void {
+    this.physicsOn = on;
+    localStorage.setItem(PHYSICS_KEY, on ? 'on' : 'off');
+    const current = this.current;
+    if (!current) return;
+    current.rig.physicsEnabled = on;
+    current.life.springs.enabled = on;
+    if (on) current.life.springs.reset();
   }
 
   // ── Input ────────────────────────────────────────────────────────────────
@@ -348,10 +482,27 @@ export class App {
     return hits.length > 0;
   }
 
+  /** Turns her attention to a canvas point (CSS pixels). */
+  private lookAtScreen(x: number, y: number): void {
+    const current = this.current;
+    if (!current) return;
+    const el = this.stage.renderer.domElement;
+    const width = Math.max(el.clientWidth, 1);
+    const height = Math.max(el.clientHeight, 1);
+    this.attention.pointAt((x / width) * 2 - 1, -(y / height) * 2 + 1, this.stage.camera, current.eyes);
+    current.life.gaze.noteActivity();
+  }
+
   private handleGesture(event: Parameters<Parameters<typeof attachPointerInput>[1]['onGesture']>[0], onCharacter: boolean): void {
     if (this.phase !== 'ready') return;
+    this.current?.life.gaze.noteActivity();
     switch (event.type) {
+      case 'press':
+        // The finger is a gaze target from the moment it lands, even while orbiting (D-014).
+        if (!this.pinching) this.lookAtScreen(event.x, event.y);
+        break;
       case 'drag':
+        if (!this.pinching) this.lookAtScreen(event.x, event.y);
         if (!onCharacter && !this.pinching) this.cameraRig.orbit(event.dx, event.dy);
         break;
       case 'dragend':
@@ -359,6 +510,7 @@ export class App {
         break;
       case 'pinchstart':
         this.pinching = true;
+        this.attention.release();
         break;
       case 'pinch':
         this.cameraRig.zoom(event.scale);
@@ -366,6 +518,7 @@ export class App {
         break;
       case 'release':
         this.pinching = false;
+        this.attention.release();
         break;
       case 'tap':
         if (!onCharacter) this.ui.pokeTray();
@@ -373,7 +526,6 @@ export class App {
       case 'doubletap':
         if (!onCharacter) this.cameraRig.resetView();
         break;
-      case 'press':
       case 'dragstart':
       case 'pinchend':
         break;
@@ -401,11 +553,59 @@ export class App {
   private tick(dt: number, frameMs: number): void {
     const current = this.current;
     if (!current || this.stage.isContextLost) return;
-    current.rig.beginFrame();
-    current.rig.commit(this.clock);
     this.cameraRig.update(dt);
+    const camera = this.stage.camera.position;
+    if (!current.settled) {
+      current.life.settle(camera);
+      current.settled = true;
+    }
+    const target = this.attention.update(dt, camera);
+    current.rig.beginFrame();
+    current.life.step(dt, { target, engaged: this.attention.engaged });
+    current.rig.commit(this.clock);
     this.stage.render(frameMs);
     this.probe.frames++;
+  }
+
+  private lifeProbe(): LifeProbe | null {
+    const life = this.current?.life;
+    if (!life) return null;
+    const p = life.lookPose;
+    const look: LookPose = {
+      eyeYaw: p.eyeYaw * RAD,
+      eyePitch: p.eyePitch * RAD,
+      headYaw: p.headYaw * RAD,
+      headPitch: p.headPitch * RAD,
+      headRoll: p.headRoll * RAD,
+      neckYaw: p.neckYaw * RAD,
+      neckPitch: p.neckPitch * RAD,
+      bodyYaw: p.bodyYaw * RAD,
+    };
+    return {
+      blinks: life.blink.blinks,
+      doubles: life.blink.doubles,
+      blinkValue: life.blink.value,
+      breathBpm: life.breath.bpm,
+      side: life.weight.side,
+      attention: this.attention.state,
+      aim: { yaw: life.aimAngles.yaw * RAD, pitch: life.aimAngles.pitch * RAD },
+      look,
+      capabilities: life.capabilities,
+      springs: life.springs.segmentCount,
+      physics: life.springs.enabled,
+      engine: this.current?.character.physics.engine ?? 'none',
+    };
+  }
+
+  private boneProbe(channel: string): ReturnType<KokoroProbe['bone']> {
+    const current = this.current;
+    if (!current) return null;
+    const index = (current.rig.boneMap.indices as Record<string, number | undefined>)[channel] ?? (/^\d+$/.test(channel) ? Number(channel) : undefined);
+    const bone = index === undefined ? undefined : current.character.model.mesh.skeleton.bones[index];
+    if (!bone) return null;
+    const p = bone.getWorldPosition(new Vector3());
+    const f = new Vector3(0, 0, 1).applyQuaternion(bone.getWorldQuaternion(new Quaternion()));
+    return { position: [p.x, p.y, p.z], forward: [f.x, f.y, f.z] };
   }
 
   private debugStats(): Record<string, string | number> {
@@ -421,6 +621,10 @@ export class App {
       textures: info.memory.textures,
       driver: this.current?.rig.driverKind ?? '-',
       stance: this.current?.rig.stanceBones ?? 0,
+      blinks: this.current?.life.blink.blinks ?? 0,
+      breath: `${(this.current?.life.breath.bpm ?? 0).toFixed(1)} /min`,
+      gaze: this.attention.state,
+      physics: this.current ? `${this.current.character.physics.engine}${this.physicsOn ? '' : ' (off)'}` : '-',
       yaw: (cam.yaw * 180) / Math.PI,
       pitch: (cam.pitch * 180) / Math.PI,
       distance: cam.distance,

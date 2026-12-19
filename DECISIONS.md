@@ -214,3 +214,81 @@ The attached model has 50 static rigid bodies and no joints, and you confirmed y
 no physics-enabled model to test with. M2 therefore builds the spring-chain fallback
 from D-007 as the primary secondary-motion path. Bullet physics stays available for
 models that ship joints, behind the physics toggle.
+
+## D-024 · Layers speak in body angles; signs are checked by a probe, not by eye
+
+Every life layer writes yaw, pitch and roll in body terms: yaw turns toward her left,
+pitch looks up, and roll tilts the crown to her left. One helper,
+`mmdBodyRotation`, turns those into MMD-space quaternions (yaw → −Y, pitch → +X,
+roll → −Z, with the front at −Z). No layer deals with handedness. The test probe
+reports each bone's world facing. The e2e suite checks the signs directly: with the
+cursor at screen right, her head's forward vector must point to +X, her left.
+
+## D-025 · The eyes aim at whatever the head hasn't covered yet
+
+The design asked for a fixed split of gaze between the eyes and the head. Instead, the
+eyes aim at the target minus the head's *current* turn (clamped to ±14°), and the head
+springs toward its share. On a jump the eyes therefore take nearly all of it within
+about 50 ms, then roll back toward centre as the head arrives. This is how the
+vestibulo-ocular reflex works, and it gives "eyes lead, head follows" without hard
+delays.
+
+At rest the eyes keep 30 % of the yaw (soft-capped at 9°), so small looks are mostly
+eyes with a little head. A finger or cursor is projected onto a plane facing the
+camera, placed between her eyes and the lens. Its depth is chosen so the screen edge
+reads as roughly a 40° look on any aspect ratio.
+
+## D-026 · Weight shift: soft knees, contrapposto, head over the standing leg
+
+With straight legs, any hip roll asks the standing leg to reach further than it can,
+and the foot lifts (measured at about 0.05 units). The hips therefore sink by
+0.2–0.6 % of her height during a shift. That gives IK slack, and the free knee bends
+naturally. Feet stay within about 0.03 units of their spot.
+
+The spine makes a small S-curve. 上半身 leans back toward the middle (−2.2°) and
+上半身2 tilts the shoulders the other way (+2.6°), so her left shoulder drops as her
+left hip rises. Her head ends up roughly over the standing leg, which is where a
+balanced body puts it, rather than exactly on the centre line as DESIGN §7.4 first
+said.
+
+## D-027 · Spring fallback: fixed 120 Hz steps, damping relative to the head, rest-relative gravity
+
+- **Integration.** Each strand segment's tip is a point mass on a spring toward where
+  the animated skeleton puts it. It is integrated at a fixed 120 Hz with an
+  accumulator, so 30, 60 and 120 fps all behave the same.
+- **Damping.** Damping acts on velocity relative to the goal's own motion. A steadily
+  turning head therefore carries the hair along instead of leaving it trailing.
+- **Gravity.** Gravity is relative to the modelled rest. When the head tips, a strand
+  keeps part of its rest angle to the vertical. Turning, and the rest pose itself,
+  leave the hair exactly as modelled. Absolute gravity sagged sideways bangs by
+  about 10° at rest.
+- **Chain detection.** It skips 眉毛 and まつ毛, which match 毛, as well as IK,
+  append-driven and physics-driven bones. Segments shorter than 0.4 % of her height
+  (Aigis's `_BS` base bones) are carried but not simulated.
+
+## D-028 · Bullet only when a model has dynamic bodies, decided before the load
+
+The runtime needs its physics backend when it is created. We read just the PMX
+rigid-body table, using the loader's section inventory plus a short walk of each
+record, to count dynamic bodies before the full load. Bullet's script and WASM
+(360 KB) are bundled, served from our own origin, and fetched only for such models.
+Nothing is downloaded for Aigis.
+
+- Bones under Bullet are excluded from the spring chains. Other hair chains still get
+  springs.
+- The *Hair and cloth motion* switch passes `physics: false` to the runtime and
+  disables the springs.
+- PMD models run on the loader's TypeScript runtime and get springs only.
+- If Bullet fails to load, she still loads with springs, and the About sheet says why.
+
+Aigis has no dynamic bodies. To prove the Bullet path, the e2e suite builds an
+in-memory variant of her with the left-hand finger bodies switched to dynamic, and
+checks that those bones move under physics and return when it is switched off.
+
+## D-029 · Settings holds the switches; the model sheet holds the facts
+
+Following DESIGN §9.3, *Remember* and *Forget* moved from the model sheet to a new
+*Settings* sheet, next to the hair and cloth switch, whose choice persists. The model
+sheet becomes "About this model": file facts, a "What she can do" list (each
+behaviour with how it maps onto this rig, or why it's degraded), the detected hair
+chains, credits and diagnostics.

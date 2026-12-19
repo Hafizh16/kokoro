@@ -10,6 +10,7 @@ export interface UiHandlers {
   onFiles(files: UploadFile[]): void;
   onForget(): void;
   onRememberChange(on: boolean): void;
+  onPhysicsChange(on: boolean): void;
   /** Error card's secondary action: back to the model that was showing, if any. */
   onDismissError(): void;
 }
@@ -23,6 +24,21 @@ export interface ModelSheetInfo {
   readonly textures: { readonly resolved: number; readonly missing: readonly string[] };
   readonly driver: string;
   readonly diagnostics: readonly string[];
+  /** What she can do on this model, and what degraded (DESIGN §7.11). */
+  readonly capabilities: readonly CapabilityRow[];
+  /** Hair and ribbon chains driven by the spring fallback, by root bone name. */
+  readonly chains: readonly string[];
+}
+
+export interface CapabilityRow {
+  readonly label: string;
+  readonly detail: string;
+  readonly ok: boolean;
+}
+
+export interface SettingsInfo {
+  readonly physicsOn: boolean;
+  readonly physicsHint: string;
   readonly remembered: boolean;
   readonly rememberOn: boolean;
 }
@@ -41,6 +57,21 @@ function button(label: string, options: { icon?: IconName; variant?: 'primary' |
     },
     options.icon ? icon(options.icon, 20) : null,
     h('span', { text: label }),
+  );
+}
+
+function switchRow(id: string, label: string, hint: string, checked: boolean, onChange: (on: boolean) => void): HTMLElement {
+  const input = h('input', { class: 'switch__input', attrs: { type: 'checkbox', role: 'switch', id } });
+  input.checked = checked;
+  input.addEventListener('change', () => {
+    onChange(input.checked);
+  });
+  return h(
+    'label',
+    { class: 'switch', attrs: { for: id } },
+    h('span', { class: 'switch__text' }, h('span', { text: label }), h('span', { class: 'switch__hint', text: hint })),
+    input,
+    h('span', { class: 'switch__track', attrs: { 'aria-hidden': 'true' } }),
   );
 }
 
@@ -101,6 +132,9 @@ export class Ui {
       this.trayButton('Model', 'person', () => {
         this.onModelButton?.();
       }),
+      this.trayButton('Settings', 'sliders', () => {
+        this.onSettingsButton?.();
+      }),
     );
     this.tray.addEventListener('pointerdown', () => {
       this.pokeTray();
@@ -114,8 +148,9 @@ export class Ui {
     this.installDrop();
   }
 
-  /** Set by the app: opens the model sheet. */
+  /** Set by the app: open the model and settings sheets. */
   onModelButton: (() => void) | null = null;
+  onSettingsButton: (() => void) | null = null;
 
   openFilePicker(): void {
     this.fileInput.click();
@@ -324,11 +359,6 @@ export class Ui {
 
   showModelSheet(info: ModelSheetInfo): void {
     const missing = info.textures.missing;
-    const remember = h('input', { class: 'switch__input', attrs: { type: 'checkbox', role: 'switch', id: 'remember-switch' } });
-    remember.checked = info.rememberOn;
-    remember.addEventListener('change', () => {
-      this.handlers.onRememberChange(remember.checked);
-    });
     const body = h(
       'div',
       { class: 'model-info' },
@@ -343,14 +373,44 @@ export class Ui {
         h('dt', { text: 'Textures' }),
         h('dd', { text: missing.length === 0 ? `${info.textures.resolved} found` : `${info.textures.resolved} found, ${missing.length} missing (${missing.join(', ')})` }),
       ),
-      info.comment.trim() ? h('div', { class: 'model-info__credits' }, h('h3', { text: 'From the author' }), h('p', { class: 'credits', text: info.comment.trim() })) : null,
       h(
-        'label',
-        { class: 'switch', attrs: { for: 'remember-switch' } },
-        h('span', { class: 'switch__text' }, h('span', { text: 'Remember her on this device' }), h('span', { class: 'switch__hint', text: info.remembered ? 'Saved locally. Nothing is uploaded.' : 'Stored only in this browser.' })),
-        remember,
-        h('span', { class: 'switch__track', attrs: { 'aria-hidden': 'true' } }),
+        'section',
+        { class: 'caps', attrs: { 'aria-label': 'What she can do' } },
+        h('h3', { text: 'What she can do' }),
+        h(
+          'ul',
+          { class: 'caps__list' },
+          ...info.capabilities.map((c) =>
+            h(
+              'li',
+              { class: `caps__row${c.ok ? '' : ' caps__row--degraded'}` },
+              icon(c.ok ? 'check' : 'info', 18),
+              h('span', { class: 'caps__text' }, h('span', { class: 'caps__label', text: c.label }), h('span', { class: 'caps__detail', text: c.detail })),
+            ),
+          ),
+        ),
+        info.chains.length > 0
+          ? h('details', { class: 'card__details' }, h('summary', { text: `Hair and ribbon chains (${info.chains.length})` }), h('ul', { class: 'diag' }, ...info.chains.map((c) => h('li', { text: c }))))
+          : null,
       ),
+      info.comment.trim() ? h('div', { class: 'model-info__credits' }, h('h3', { text: 'From the author' }), h('p', { class: 'credits', text: info.comment.trim() })) : null,
+      info.diagnostics.length > 0
+        ? h('details', { class: 'card__details' }, h('summary', { text: `Details (${info.diagnostics.length})` }), h('ul', { class: 'diag' }, ...info.diagnostics.map((d) => h('li', { text: d }))))
+        : null,
+    );
+    this.openSheet(info.name, null, body, () => undefined);
+  }
+
+  showSettingsSheet(info: SettingsInfo): void {
+    const body = h(
+      'div',
+      { class: 'settings' },
+      switchRow('physics-switch', 'Hair and cloth motion', info.physicsHint, info.physicsOn, (on) => {
+        this.handlers.onPhysicsChange(on);
+      }),
+      switchRow('remember-switch', 'Remember her on this device', info.remembered ? 'Saved locally. Nothing is uploaded.' : 'Stored only in this browser.', info.rememberOn, (on) => {
+        this.handlers.onRememberChange(on);
+      }),
       info.remembered
         ? button('Forget her on this device', {
             icon: 'trash',
@@ -361,11 +421,8 @@ export class Ui {
             },
           })
         : null,
-      info.diagnostics.length > 0
-        ? h('details', { class: 'card__details' }, h('summary', { text: `Details (${info.diagnostics.length})` }), h('ul', { class: 'diag' }, ...info.diagnostics.map((d) => h('li', { text: d }))))
-        : null,
     );
-    this.openSheet(info.name, null, body, () => undefined);
+    this.openSheet('Settings', null, body, () => undefined);
   }
 
   // ── Toasts ───────────────────────────────────────────────────────────────

@@ -1,8 +1,11 @@
 import { ThreeMmdLoader, type ThreeMmdModel } from '@yohawing/three-mmd-loader';
+import type { MmdPhysicsBackend } from '@yohawing/three-mmd-loader/physics';
+import { createBulletBackend } from './bullet';
 import { builtinToonUrl } from './builtinToons';
 import { KokoroError, loadErrors } from './errors';
 import { readModelHeader, type ModelHeader } from './modelHeader';
 import { basename, extname } from './paths';
+import { summarizePhysics, type PhysicsSummary } from './physicsScan';
 import { sniffBytes } from './sniff';
 import { prepareTexture } from './textureBlob';
 import { resolveTextureReference, type ResolveRung } from './textureResolver';
@@ -41,6 +44,15 @@ export interface LoadedCharacter {
   readonly motions: readonly VfsEntry[];
   readonly diagnostics: readonly string[];
   readonly loadMs: number;
+  readonly physics: PhysicsReport;
+}
+
+/** How hair and cloth will move: real Bullet physics, or our spring fallback. */
+export interface PhysicsReport {
+  readonly summary: PhysicsSummary | null;
+  readonly engine: 'bullet' | 'none';
+  /** Why Bullet isn't running on a model that has dynamic bodies. */
+  readonly problem: string | null;
 }
 
 export interface LoadOptions {
@@ -208,8 +220,21 @@ export async function loadCharacter(vfs: Vfs, options: LoadOptions): Promise<Loa
     }
   };
 
+  // Models with dynamic rigid bodies get Bullet; the rest use the spring fallback.
+  const summary = header.format === 'pmx' ? summarizePhysics(bytes) : null;
+  let backend: MmdPhysicsBackend | null = null;
+  let problem: string | null = null;
+  if (summary && summary.dynamicBodies > 0) {
+    try {
+      backend = await createBulletBackend();
+    } catch (error) {
+      problem = error instanceof Error ? error.message : String(error);
+      diagnostics.push(`Physics unavailable, using spring fallback: ${problem}`);
+    }
+  }
+
   const loader = new ThreeMmdLoader({
-    runtime: { physics: 'none' },
+    runtime: backend ? { physics: 'external', physicsBackend: backend } : { physics: 'none' },
     textureResolver: {
       resolve(reference: string) {
         const key = reference.toLowerCase();
@@ -244,6 +269,7 @@ export async function loadCharacter(vfs: Vfs, options: LoadOptions): Promise<Loa
     motions: vfs.withExtension('vmd'),
     diagnostics,
     loadMs: performance.now() - started,
+    physics: { summary, engine: backend ? 'bullet' : 'none', problem },
   };
 }
 

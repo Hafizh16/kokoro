@@ -5,6 +5,9 @@ export interface PointerHandlers {
   hitTest(x: number, y: number): boolean;
   onGesture(event: GestureEvent, onCharacter: boolean): void;
   onWheel(deltaY: number): void;
+  /** A mouse or pen moving with no button down (desktop hover gaze). */
+  onHover?(x: number, y: number): void;
+  onHoverEnd?(): void;
 }
 
 /**
@@ -34,7 +37,13 @@ export function attachPointerInput(el: HTMLElement, handlers: PointerHandlers): 
     dispatch(recognizer.down({ id: event.pointerId, x: p.x, y: p.y, t: event.timeStamp }));
   };
   const move = (event: PointerEvent): void => {
-    if (!recognizer.active) return;
+    if (!recognizer.active) {
+      if (event.pointerType !== 'touch' && event.buttons === 0) {
+        const p = local(event);
+        handlers.onHover?.(p.x, p.y);
+      }
+      return;
+    }
     const p = local(event);
     dispatch(recognizer.move({ id: event.pointerId, x: p.x, y: p.y, t: event.timeStamp }));
   };
@@ -45,6 +54,9 @@ export function attachPointerInput(el: HTMLElement, handlers: PointerHandlers): 
   const cancel = (event: PointerEvent): void => {
     const p = local(event);
     dispatch(recognizer.cancel({ id: event.pointerId, x: p.x, y: p.y, t: event.timeStamp }));
+  };
+  const leave = (event: PointerEvent): void => {
+    if (event.pointerType !== 'touch' && !recognizer.active) handlers.onHoverEnd?.();
   };
   const wheel = (event: WheelEvent): void => {
     event.preventDefault();
@@ -61,6 +73,7 @@ export function attachPointerInput(el: HTMLElement, handlers: PointerHandlers): 
   el.addEventListener('pointerup', up);
   el.addEventListener('pointercancel', cancel);
   el.addEventListener('lostpointercapture', cancel);
+  el.addEventListener('pointerleave', leave);
   el.addEventListener('wheel', wheel, { passive: false });
   el.addEventListener('gesturestart', block);
   el.addEventListener('dblclick', block);
@@ -71,6 +84,7 @@ export function attachPointerInput(el: HTMLElement, handlers: PointerHandlers): 
     el.removeEventListener('pointerup', up);
     el.removeEventListener('pointercancel', cancel);
     el.removeEventListener('lostpointercapture', cancel);
+    el.removeEventListener('pointerleave', leave);
     el.removeEventListener('wheel', wheel);
     el.removeEventListener('gesturestart', block);
     el.removeEventListener('dblclick', block);

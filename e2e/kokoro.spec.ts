@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { encryptedZip, hasPrivateModel, motionOnly, noModelZip, privateZip, rarPayload, shiftJisRepack, twoModels, type Payload } from './fixtures';
+import { encryptedZip, hasPrivateModel, LEFT_FINGER_BONES, motionOnly, noModelZip, physicsVariant, privateZip, rarPayload, shiftJisRepack, twoModels, type Payload } from './fixtures';
 
 const FILE_INPUT = 'input[type=file]:not([webkitdirectory])';
 
@@ -174,10 +174,166 @@ test.describe('the attached model', () => {
     expect(await probe(page)).toMatchObject({ phase: 'ready', restored: true });
 
     await page.mouse.click(40, 700);
-    await page.getByRole('button', { name: 'Model' }).click();
+    await page.getByRole('button', { name: 'Settings' }).click();
     await page.getByRole('button', { name: 'Forget her on this device' }).click();
     await expect(page.locator('.toast', { hasText: 'Forgotten' })).toBeVisible();
     await page.reload();
     await page.waitForFunction(() => window.__kokoro?.phase === 'empty', null, { timeout: 60_000 });
+  });
+});
+
+type Vec = [number, number, number];
+
+async function bone(page: Page, channel: string): Promise<{ position: Vec; forward: Vec }> {
+  const b = await page.evaluate((c) => window.__kokoro?.bone(c) ?? null, channel);
+  if (!b) throw new Error(`no bone ${channel}`);
+  return b;
+}
+
+async function life(page: Page) {
+  const l = await page.evaluate(() => window.__kokoro?.life() ?? null);
+  if (!l) throw new Error('no life probe');
+  return l;
+}
+
+async function showTray(page: Page): Promise<void> {
+  // A tap on the background brings the tray back.
+  await page.mouse.click(40, 700);
+}
+
+test.describe('she is alive (M2)', () => {
+  test.skip(!hasPrivateModel, 'needs private-models/aigis_p3r_v1_7.zip');
+
+  test('idles: blinks, breathes, and shifts her weight with planted feet', async ({ page }) => {
+    await open(page);
+    await upload(page, privateZip());
+    const first = await life(page);
+    expect(first.capabilities).toMatchObject({ blink: 'blink', eyes: 'both', head: true, neck: true, breathing: true, weightShift: 'ik', secondaryChains: 9 });
+    expect(first.engine).toBe('none');
+    expect(first.breathBpm).toBeGreaterThan(10);
+    expect(first.breathBpm).toBeLessThan(18);
+    await page.waitForFunction(() => (window.__kokoro?.life()?.blinks ?? 0) >= 1, null, { timeout: 12_000 });
+
+    const before = { l: await bone(page, 'ankleL'), r: await bone(page, 'ankleR'), c: await bone(page, 'center'), side: (await life(page)).side };
+    await page.evaluate(() => window.__kokoro?.shiftWeight());
+    await page.waitForTimeout(2600);
+    const after = { l: await bone(page, 'ankleL'), r: await bone(page, 'ankleR'), c: await bone(page, 'center'), side: (await life(page)).side };
+    // The hips travel…
+    expect(Math.abs(after.c.position[0] - before.c.position[0])).toBeGreaterThan(0.1);
+    expect(Math.sign(after.side)).not.toBe(Math.sign(before.side) || 2);
+    // …while the feet stay put (well under 1 % of her height).
+    for (const k of ['l', 'r'] as const) {
+      expect(Math.abs(after[k].position[0] - before[k].position[0])).toBeLessThan(0.05);
+      expect(Math.abs(after[k].position[2] - before[k].position[2])).toBeLessThan(0.05);
+      expect(Math.abs(after[k].position[1] - before[k].position[1])).toBeLessThan(0.1);
+    }
+  });
+
+  test('follows the cursor eyes-first, within natural limits, and drifts back on release', async ({ page }) => {
+    await open(page);
+    await upload(page, privateZip());
+    await page.waitForTimeout(500);
+
+    // Sample every frame in the page, so the check is about simulated time, not about
+    // how fast SwiftShader draws.
+    const trace = await page.evaluate(
+      () =>
+        new Promise<{ eye: number; head: number }[]>((resolve) => {
+          const canvas = document.querySelector('canvas');
+          if (!canvas) throw new Error('no canvas');
+          const rect = canvas.getBoundingClientRect();
+          canvas.dispatchEvent(new PointerEvent('pointermove', { clientX: rect.left + 1000, clientY: rect.top + 380, pointerType: 'mouse', bubbles: true }));
+          const samples: { eye: number; head: number }[] = [];
+          const started = performance.now();
+          const tick = (): void => {
+            const look = window.__kokoro?.life()?.look;
+            if (look) samples.push({ eye: look.eyeYaw, head: look.headYaw + look.neckYaw });
+            if (performance.now() - started < 1500) requestAnimationFrame(tick);
+            else resolve(samples);
+          };
+          requestAnimationFrame(tick);
+        }),
+    );
+    expect((await life(page)).attention).toBe('pointer');
+    const eyePeak = Math.max(...trace.map((s) => s.eye));
+    const headFinal = trace.at(-1)?.head ?? 0;
+    const eyesThere = trace.findIndex((s) => s.eye >= eyePeak * 0.8);
+    const headThere = trace.findIndex((s) => s.head >= headFinal * 0.8);
+    expect(eyePeak).toBeGreaterThan(4);
+    expect(headFinal).toBeGreaterThan(8);
+    expect(eyesThere).toBeLessThan(headThere);
+
+    await page.mouse.move(1000, 380);
+    await page.waitForTimeout(600);
+    const right = await bone(page, 'head');
+    // Screen right is her left (+X), and she has turned toward it.
+    expect(right.forward[0]).toBeGreaterThan(0.25);
+    const settled = await life(page);
+    expect(settled.look.bodyYaw).toBeGreaterThan(0);
+
+    // Far corner: soft limits hold.
+    await page.mouse.move(2, 2);
+    await page.waitForTimeout(1200);
+    const corner = await life(page);
+    expect(Math.abs(corner.look.headYaw + corner.look.neckYaw)).toBeLessThanOrEqual(42.01);
+    expect(corner.look.headPitch + corner.look.neckPitch).toBeLessThanOrEqual(24.01);
+    expect(Math.abs(corner.look.eyeYaw)).toBeLessThanOrEqual(14.01);
+
+    await page.mouse.move(30, 400);
+    await page.waitForTimeout(1200);
+    expect((await bone(page, 'head')).forward[0]).toBeLessThan(-0.25);
+
+    await page.locator('canvas').dispatchEvent('pointerleave', { pointerType: 'mouse' });
+    expect((await life(page)).attention).toBe('linger');
+    await page.waitForFunction(() => window.__kokoro?.life()?.attention === 'camera', null, { timeout: 5000 });
+    await page.waitForTimeout(800);
+    expect(Math.abs((await bone(page, 'head')).forward[0])).toBeLessThan(0.12);
+  });
+
+  test('Settings switches hair motion off and on, and remembers the choice', async ({ page }) => {
+    await open(page);
+    await upload(page, privateZip());
+    expect((await life(page)).springs).toBeGreaterThan(8);
+    await showTray(page);
+    await page.getByRole('button', { name: 'Settings' }).click();
+    const sheet = page.getByRole('dialog', { name: 'Settings' });
+    await expect(sheet.getByText('Spring motion on 9 hair and ribbon chains.')).toBeVisible();
+    await sheet.getByText('Hair and cloth motion').click();
+    expect((await life(page)).physics).toBe(false);
+    expect(await page.evaluate(() => localStorage.getItem('kokoro.physics'))).toBe('off');
+    await sheet.getByText('Hair and cloth motion').click();
+    expect((await life(page)).physics).toBe(true);
+  });
+
+  test('About this model says what she can do', async ({ page }) => {
+    await open(page);
+    await upload(page, privateZip());
+    await showTray(page);
+    await page.getByRole('button', { name: 'Model' }).click();
+    const sheet = page.getByRole('dialog');
+    await expect(sheet.getByRole('heading', { name: 'What she can do' })).toBeVisible();
+    await expect(sheet.getByText('Uses the まばたき morph.')).toBeVisible();
+    await expect(sheet.getByText('Leg IK keeps her feet planted.')).toBeVisible();
+    await expect(sheet.getByText('Hair and ribbon chains (9)')).toBeVisible();
+  });
+
+  test('models with physics bodies get Bullet, and the switch turns it off', async ({ page }) => {
+    await open(page);
+    await upload(page, physicsVariant());
+    expect((await probe(page)).phase).toBe('ready');
+    expect((await life(page)).engine).toBe('bullet');
+    const finger = String(LEFT_FINGER_BONES[1]);
+    await page.waitForTimeout(1500);
+    const simulated = await bone(page, finger);
+    await showTray(page);
+    await page.getByRole('button', { name: 'Settings' }).click();
+    await expect(page.getByText(/Real physics on \d+ bodies/)).toBeVisible();
+    await page.getByRole('dialog', { name: 'Settings' }).getByText('Hair and cloth motion').click();
+    await page.waitForTimeout(600);
+    const animated = await bone(page, finger);
+    const turn = Math.acos(Math.min(1, simulated.forward.reduce((s, v, i) => s + v * (animated.forward[i] ?? 0), 0)));
+    const moved = Math.hypot(...simulated.position.map((v, i) => v - (animated.position[i] ?? 0)));
+    // Physics carried the finger away from where the skeleton alone puts it.
+    expect(Math.max(turn, moved)).toBeGreaterThan(0.5);
   });
 });

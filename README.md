@@ -2,13 +2,13 @@
 
 A companion that lives in your browser. Bring your own MMD model (`.pmx` or `.pmd`
 plus its textures) and she stands in a warm little studio: relaxed, correctly coloured,
-and (from M2 on) breathing, blinking and noticing you.
+breathing, blinking and noticing you.
 
 It is built for tablets and phones first, and works with a mouse too.
 
 **Everything stays on your device.** Models are read in the browser and never uploaded.
 "Remember her on this device" keeps your upload in this browser's storage. You can turn
-it off and forget her under *Model*.
+it off and forget her under *Settings*.
 
 ## Using it
 
@@ -21,8 +21,18 @@ it off and forget her under *Model*.
    - drag two fingers vertically to pan;
    - double-tap the background to reset the camera.
 
-On a desktop you can also drop a zip or a folder onto the page. The mouse wheel zooms,
-and double-click resets.
+   Left alone, she breathes, blinks (sometimes twice), shifts her weight from leg to
+   leg, and her eyes wander a little. Put a finger on the screen and she watches it:
+   eyes first, then head, and for big moves her shoulders. She keeps watching while
+   you orbit the camera. Lift your finger and her gaze lingers, then comes back to you.
+
+   - **Model** shows what she can do on this rig, and what had to be approximated.
+   - **Settings** has *Hair and cloth motion* (real Bullet physics if the model has
+     physics bodies, otherwise a light spring on its hair and ribbon bones) and
+     *Remember her on this device*.
+
+On a desktop you can also drop a zip or a folder onto the page. She follows the mouse
+pointer. The mouse wheel zooms, and double-click resets.
 
 Add `?debug` to the URL for a small overlay showing frame time, quality tier, draw
 calls and rig facts.

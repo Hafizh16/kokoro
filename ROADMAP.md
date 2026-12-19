@@ -132,26 +132,26 @@ within seconds, and the camera feels good in the hand.
 
 **Scope**
 
-- [ ] `motion/`: critically and under-damped springs that are frame-rate independent,
+- [x] `motion/`: critically and under-damped springs that are frame-rate independent,
       easing curves, two-octave smooth noise and a seeded RNG.
-- [ ] `composer.ts`: layer contributions → host pose and morph weights (DESIGN §7.12).
+- [x] Composer (`life/Life.ts`): layer contributions → host pose and morph weights (DESIGN §7.12).
       First, verify the coordinate conventions for arms, hips and eyes with visual
       tests.
-- [ ] Breathing, including head stabilisation and an emotional rate carry-over hook.
-- [ ] Weight-shift events, with leg IK keeping the feet planted, plus a noise sway
+- [x] Breathing, including head stabilisation and an emotional rate carry-over hook.
+- [x] Weight-shift events, with leg IK keeping the feet planted, plus a noise sway
       between events.
-- [ ] Blinking: log-normal intervals, double blinks, blinks triggered by gaze shifts,
+- [x] Blinking: log-normal intervals, double blinks, blinks triggered by gaze shifts,
       and pair fallbacks.
-- [ ] Idle gaze: looking at the camera, micro-saccades, glances away, and a look
+- [x] Idle gaze: looking at the camera, micro-saccades, glances away, and a look
       around after inactivity.
-- [ ] Look-at: target filtering, saccades on large jumps, the eyes → head and neck →
+- [x] Look-at: target filtering, saccades on large jumps, the eyes → head and neck →
       upper body split, head roll, soft limits, and a linger-then-return on release.
-- [ ] Gesture arbitration: she follows the finger, including during camera orbits.
+- [x] Gesture arbitration: she follows the finger, including during camera orbits.
       Hover gaze on desktop.
-- [ ] Physics: Bullet backend for models with dynamic bodies, and a *Physics* toggle.
-- [ ] Secondary-motion fallback for hair and ribbon chains on models without dynamic
+- [x] Physics: Bullet backend for models with dynamic bodies, and a *Physics* toggle.
+- [x] Secondary-motion fallback for hair and ribbon chains on models without dynamic
       bodies, which includes your Aigis.
-- [ ] Complete name mapping (bones and morphs, with aliases and NFKC), and a
+- [x] Complete name mapping (bones and morphs, with aliases and NFKC), and a
       first-pass "Model capabilities" card.
 
 **Tests**

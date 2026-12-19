@@ -13,6 +13,8 @@ const paths = {
   heart: '<path d="M12 19.25s-7-4.35-7-9.4A3.85 3.85 0 0 1 12 7.6a3.85 3.85 0 0 1 7 2.25c0 5.05-7 9.4-7 9.4z"/>',
   trash: '<path d="M5 7h14"/><path d="M9.5 7V5.5a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1V7"/><path d="M6.8 7l.8 11.2a1.5 1.5 0 0 0 1.5 1.3h5.8a1.5 1.5 0 0 0 1.5-1.3L17.2 7"/>',
   info: '<circle cx="12" cy="12" r="8.25"/><path d="M12 11v5"/><path d="M12 7.9v.1"/>',
+  sliders:
+    '<path d="M4.5 7h8.25"/><path d="M17.25 7h2.25"/><circle cx="15" cy="7" r="2.25"/><path d="M4.5 12h2.75"/><path d="M11.75 12h7.75"/><circle cx="9.5" cy="12" r="2.25"/><path d="M4.5 17h9.25"/><path d="M18.25 17h1.25"/><circle cx="16" cy="17" r="2.25"/>',
 } as const;
 
 export type IconName = keyof typeof paths;

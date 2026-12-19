@@ -22,13 +22,15 @@ interface PoseBuffers {
 
 interface RigDriver {
   readonly kind: 'host-rig' | 'direct';
-  commit(seconds: number): void;
+  commit(seconds: number, physics: boolean): void;
 }
 
 interface HostRigRuntime {
   setHostRig(definition: { drivenBoneIndices: Uint32Array; goalBoneIndices: Uint32Array }, mesh: ThreeMmdModel['mesh']): void;
   setHostPose(pose: PoseBuffers): void;
 }
+
+const NO_PHYSICS = { physics: false } as const;
 
 function hasHostRig(runtime: unknown): runtime is HostRigRuntime {
   const r = runtime as Partial<HostRigRuntime> | null;
@@ -49,8 +51,8 @@ function createHostRigDriver(model: ThreeMmdModel, runtime: HostRigRuntime, pose
   runtime.setHostPose(pose);
   return {
     kind: 'host-rig',
-    commit(seconds) {
-      model.update(seconds);
+    commit(seconds, physics) {
+      model.update(seconds, physics ? undefined : NO_PHYSICS);
     },
   };
 }
@@ -74,8 +76,8 @@ function createDirectDriver(model: ThreeMmdModel, pose: PoseBuffers): RigDriver 
 
   return {
     kind: 'direct',
-    commit(seconds) {
-      model.update(seconds, allMorphs.length > 0 ? { morphOverrides: overrides } : undefined);
+    commit(seconds, physics) {
+      model.update(seconds, allMorphs.length > 0 ? { morphOverrides: overrides, physics } : { physics });
       for (let i = 0; i < bones.length; i++) {
         const bone = bones[i];
         const rq = restQ[i];
@@ -125,12 +127,17 @@ export class CharacterRig {
   readonly morphs: readonly MorphInfo[];
   readonly driverKind: RigDriver['kind'];
   readonly stanceBones: number;
+  /** Bullet physics (when the model has it) runs while this is on. */
+  physicsEnabled = true;
 
   private readonly pose: PoseBuffers;
   private readonly stance: Map<number, Quaternion>;
   private readonly driver: RigDriver;
   private readonly scratch = new Quaternion();
   private readonly scratch2 = new Quaternion();
+  private readonly fkCache = new Map<number, { position: Vector3; rotation: Quaternion }>();
+  private readonly rest: readonly (readonly [number, number, number])[];
+  private readonly parents: readonly number[];
 
   constructor(readonly model: ThreeMmdModel) {
     const boneCount = model.bones.length;
@@ -145,6 +152,8 @@ export class CharacterRig {
       morphWeights: new Float32Array(Math.max(this.morphs.length, model.metadata.counts.morphs)),
       ikEnabled: new Uint8Array(ikChains).fill(1),
     };
+    this.rest = model.bones.map((b) => b.position);
+    this.parents = model.bones.map((b) => b.parentIndex);
     this.stance = computeRelaxedStance(model.bones, this.boneMap);
     this.stanceBones = this.stance.size;
     this.beginFrame();
@@ -162,6 +171,55 @@ export class CharacterRig {
     positions.fill(0);
     morphWeights.fill(0);
     for (const [index, q] of this.stance) rotations.set([q.x, q.y, q.z, q.w], index * 4);
+    this.fkCache.clear();
+  }
+
+  get boneCount(): number {
+    return this.parents.length;
+  }
+
+  parentOf(index: number): number {
+    return this.parents[index] ?? -1;
+  }
+
+  restPosition(index: number, out: Vector3): Vector3 {
+    const p = this.rest[index];
+    return p ? out.set(p[0], p[1], p[2]) : out.set(0, 0, 0);
+  }
+
+  /** The bone's current local rotation in the pose (MMD space). */
+  localRotation(index: number, out: Quaternion): Quaternion {
+    const r = this.pose.rotations;
+    const o = index * 4;
+    return out.set(r[o] ?? 0, r[o + 1] ?? 0, r[o + 2] ?? 0, r[o + 3] ?? 1);
+  }
+
+  /**
+   * Forward kinematics over the pose as written so far (MMD model space), ignoring
+   * append, IK and bone morphs. Good for ancestors of secondary chains (head, chest),
+   * which none of those touch. Cached until the next `beginFrame` or pose write.
+   */
+  worldTransform(index: number): { readonly position: Vector3; readonly rotation: Quaternion } {
+    const cached = this.fkCache.get(index);
+    if (cached) return cached;
+    const parent = this.parents[index] ?? -1;
+    const rest = this.rest[index] ?? [0, 0, 0];
+    const p = this.pose.positions;
+    const local = new Vector3(rest[0] + (p[index * 3] ?? 0), rest[1] + (p[index * 3 + 1] ?? 0), rest[2] + (p[index * 3 + 2] ?? 0));
+    const rotation = this.localRotation(index, new Quaternion());
+    let result: { position: Vector3; rotation: Quaternion };
+    if (parent < 0 || parent === index) {
+      result = { position: local, rotation };
+    } else {
+      const up = this.worldTransform(parent);
+      const pr = this.rest[parent] ?? [0, 0, 0];
+      local.x -= pr[0];
+      local.y -= pr[1];
+      local.z -= pr[2];
+      result = { position: local.applyQuaternion(up.rotation).add(up.position), rotation: up.rotation.clone().multiply(rotation) };
+    }
+    this.fkCache.set(index, result);
+    return result;
   }
 
   /** Applies `q` (MMD space) after the bone's current local rotation. */
@@ -175,6 +233,7 @@ export class CharacterRig {
     r[o + 1] = this.scratch2.y;
     r[o + 2] = this.scratch2.z;
     r[o + 3] = this.scratch2.w;
+    this.fkCache.clear();
   }
 
   /** Adds a rest-relative translation (MMD units, parent space). */
@@ -185,6 +244,7 @@ export class CharacterRig {
     p[o] = (p[o] ?? 0) + x;
     p[o + 1] = (p[o + 1] ?? 0) + y;
     p[o + 2] = (p[o + 2] ?? 0) + z;
+    this.fkCache.clear();
   }
 
   setMorph(index: number | undefined, weight: number): void {
@@ -198,6 +258,6 @@ export class CharacterRig {
 
   /** Evaluates the pose: bone morphs, append, IK and skinning. */
   commit(seconds: number): void {
-    this.driver.commit(seconds);
+    this.driver.commit(seconds, this.physicsEnabled);
   }
 }

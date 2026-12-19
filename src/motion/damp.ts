@@ -25,3 +25,19 @@ export function easeOutCubic(t: number): number {
   const x = clamp(t, 0, 1);
   return 1 - (1 - x) ** 3;
 }
+
+export function easeInCubic(t: number): number {
+  const x = clamp(t, 0, 1);
+  return x * x * x;
+}
+
+/** Sine ease in-out: gentler shoulders than cubic, for breathing-like envelopes. */
+export function easeInOutSine(t: number): number {
+  return 0.5 - 0.5 * Math.cos(Math.PI * clamp(t, 0, 1));
+}
+
+/** Soft limit: linear near zero, approaching ±limit with a tanh knee. */
+export function softClamp(value: number, limit: number): number {
+  if (limit <= 0) return 0;
+  return limit * Math.tanh(value / limit);
+}

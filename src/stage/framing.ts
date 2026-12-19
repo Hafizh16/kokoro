@@ -38,3 +38,23 @@ export function measureFraming(root: Object3D, mesh: SkinnedMesh, bones: BoneMap
   box.getCenter(center);
   return { height, floor, faceY, kneeY, centerX: center.x, centerZ: center.z };
 }
+
+/** Between the eyes (world space, current pose), falling back to the face line above the head bone. */
+export function eyeCenter(mesh: SkinnedMesh, bones: BoneMap, framing: Framing): Vector3 {
+  const out = new Vector3();
+  let n = 0;
+  for (const index of [bones.indices.eyeL, bones.indices.eyeR]) {
+    const bone = index === undefined ? undefined : mesh.skeleton.bones[index];
+    if (!bone) continue;
+    out.add(bone.getWorldPosition(v));
+    n++;
+  }
+  if (n > 0) return out.divideScalar(n);
+  const head = bones.indices.head === undefined ? undefined : mesh.skeleton.bones[bones.indices.head];
+  if (head) {
+    head.getWorldPosition(out);
+    out.y = framing.faceY;
+    return out;
+  }
+  return out.set(framing.centerX, framing.faceY, framing.centerZ);
+}

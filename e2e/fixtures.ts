@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { unzipSync } from 'fflate';
+import { readRigidBodies } from '../src/loading/physicsScan';
 import { buildZip } from '../tests/helpers/zipWriter';
 
 /**
@@ -85,4 +86,33 @@ export function noModelZip(): Payload {
 
 export function encryptedZip(): Payload {
   return zipPayload('locked.zip', buildZip([{ name: 'model.pmx', data: 'PMX secret', encrypted: true }]));
+}
+
+/** Left-hand finger bones of the private model (左親指０ … 左小指３). */
+export const LEFT_FINGER_BONES = [143, 157] as const;
+
+/**
+ * The real model with its left-hand finger bodies switched from "follow bone" to
+ * fully simulated, with no joints to hold them. Aigis ships only static bodies, so
+ * this is how the e2e suite proves the Bullet path loads and steps: with physics on,
+ * those finger bones fall away from the hand.
+ */
+export function physicsVariant(): Payload {
+  const entries = privateEntries();
+  const files = [];
+  for (const [path, data] of Object.entries(entries)) {
+    if (path.endsWith('/')) continue;
+    if (path.endsWith('.pmx')) {
+      const pmx = data.slice();
+      const table = readRigidBodies(pmx);
+      if (!table) throw new Error('could not read rigid bodies');
+      for (const body of table.bodies) {
+        if (body.boneIndex >= LEFT_FINGER_BONES[0] && body.boneIndex <= LEFT_FINGER_BONES[1]) pmx[body.modeOffset] = 1;
+      }
+      files.push({ name: path, data: pmx });
+    } else {
+      files.push({ name: path, data });
+    }
+  }
+  return zipPayload('aigis-physics.zip', buildZip(files));
 }
