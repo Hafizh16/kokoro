@@ -71,6 +71,10 @@ there or anywhere else.
 Every push to `main` runs `npm run check` and the build, then publishes `dist/` to
 GitHub Pages (`.github/workflows/deploy.yml`). The site is fully static.
 
+In the repository's Settings → Pages, **Source** must be **GitHub Actions**. With
+"Deploy from a branch", GitHub publishes the raw source instead of the build, and the
+page is blank.
+
 ## Project documents
 
 - [DESIGN.md](DESIGN.md): how it works, and why it looks and moves the way it does.
