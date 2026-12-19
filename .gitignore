@@ -1,0 +1,14 @@
+# Dependencies and build output
+node_modules/
+dist/
+coverage/
+test-results/
+playwright-report/
+*.local
+*.log
+.DS_Store
+Thumbs.db
+
+# User-supplied MMD models and anything rendered from them.
+# Model licences typically forbid redistribution: never commit or publish these.
+/private-models/

@@ -1,0 +1,87 @@
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: 15px;
+  font-weight: 500;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  -webkit-text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior: none;
+}
+
+body {
+  position: fixed;
+  inset: 0;
+}
+
+button,
+input {
+  font: inherit;
+  color: inherit;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.visually-hidden {
+  position: absolute !important;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+/* The stage: until the M4 studio, a quiet paper backdrop, peach toward the top. */
+.stage {
+  position: fixed;
+  inset: 0;
+  background: linear-gradient(to bottom, var(--peach) 0%, #f5e6d8 46%, var(--paper) 72%);
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.stage-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+  outline: none;
+}
+
+.stage-canvas[data-reveal='start'] {
+  opacity: 0;
+  transform: translateY(10px);
+}
+
+.stage-canvas[data-reveal='done'] {
+  opacity: 1;
+  transform: none;
+  transition:
+    opacity 700ms var(--ease-out),
+    transform 900ms var(--ease-out);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .stage-canvas[data-reveal='done'] {
+    transition: opacity 300ms var(--ease-out);
+  }
+  .stage-canvas[data-reveal='start'] {
+    transform: none;
+  }
+}

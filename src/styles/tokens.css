@@ -1,0 +1,35 @@
+:root {
+  --paper: #f7f1ea;
+  --peach: #f3dcc8;
+  --surface: #fffbf6;
+  --line: #e8dacb;
+  --ink: #33281f;
+  --ink-2: #6b5a4e;
+  --ink-3: #8f7d70;
+  --accent: #b94e26;
+  --accent-press: #a9461f;
+  --accent-wash: #f6e3d8;
+  --danger-wash: #f8e6df;
+
+  --radius-sheet: 16px;
+  --radius-control: 14px;
+  --shadow-soft: 0 8px 24px rgb(83 52 30 / 8%), 0 1px 2px rgb(83 52 30 / 6%);
+
+  --font-ui: 'M PLUS 2 Variable', 'Hiragino Sans', 'Noto Sans JP', system-ui, sans-serif;
+  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+  --dur-enter: 220ms;
+  --dur-exit: 160ms;
+
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dur-enter: 1ms;
+    --dur-exit: 1ms;
+  }
+}
