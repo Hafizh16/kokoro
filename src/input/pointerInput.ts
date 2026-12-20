@@ -1,4 +1,4 @@
-import { GestureRecognizer, type GestureEvent } from './gestures';
+import { DEFAULT_GESTURES, GestureRecognizer, type GestureEvent } from './gestures';
 
 export interface PointerHandlers {
   /** Is this canvas point on the character? Asked once per gesture, at press. */
@@ -18,6 +18,7 @@ export interface PointerHandlers {
 export function attachPointerInput(el: HTMLElement, handlers: PointerHandlers): () => void {
   const recognizer = new GestureRecognizer();
   let onCharacter = false;
+  let longPressTimer = 0;
 
   const local = (event: PointerEvent): { x: number; y: number } => {
     const rect = el.getBoundingClientRect();
@@ -25,7 +26,14 @@ export function attachPointerInput(el: HTMLElement, handlers: PointerHandlers): 
   };
   const dispatch = (events: GestureEvent[]): void => {
     for (const e of events) {
-      if (e.type === 'press') onCharacter = handlers.hitTest(e.x, e.y);
+      if (e.type === 'press') {
+        onCharacter = handlers.hitTest(e.x, e.y);
+        window.clearTimeout(longPressTimer);
+        longPressTimer = window.setTimeout(() => {
+          dispatch(recognizer.longPress(performance.now()));
+        }, DEFAULT_GESTURES.longPressMs);
+      }
+      if (e.type === 'release') window.clearTimeout(longPressTimer);
       handlers.onGesture(e, onCharacter);
     }
   };

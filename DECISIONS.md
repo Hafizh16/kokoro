@@ -292,3 +292,101 @@ Following DESIGN §9.3, *Remember* and *Forget* moved from the model sheet to a 
 sheet becomes "About this model": file facts, a "What she can do" list (each
 behaviour with how it maps onto this rig, or why it's degraded), the detected hair
 chains, credits and diagnostics.
+
+## D-030 · Tap regions come from the posed mesh, not from screen boxes
+
+A tap is raycast against the skinned mesh in its current pose. The hit triangle's
+three vertices give the bone with the most skin weight, and the bone hierarchy then
+gives the region: under 頭 is head or face, under a wrist (or its 手捩 twist bone,
+which skins the wrist itself) is hand, anything else is body.
+
+- **Face or head.** The hit surface's normal, turned to face the viewer, is compared
+  with the head's forward direction, and the hit point is moved back into the head's
+  rest pose to compare with a brow line a quarter of the way from the eyes to the top
+  of the head. Facing forward and below the brows is face; the rest is head. Turning
+  or tilting her head doesn't move the line.
+- **Hair.** Hair is head (a pat), except for a strand hanging in front of the face,
+  between chin and brows and within the face's width. On Aigis a centre strand falls
+  between her eyes, and a tap there is plainly meant for her face.
+- **Coarse on purpose.** Four regions keep every response tasteful. Nothing
+  distinguishes chest, hips or legs: any body tap gets the same gentle set.
+
+## D-031 · Reactions are short recipes over channels, chosen without repeats
+
+Five reactions (pleased, surprised, shy, pout, flustered) plus a motion-only nod. A
+recipe lists face channels with fallbacks (for example ω, then a mouth smile, then a
+touch of い) and is dropped if the model has none of its essential ones; the nod
+always remains. Weights stay below full strength, so a reaction reads as warm rather
+than cartoonish. None is flirtatious, whichever region was tapped.
+
+- **Choice.** Each region has its own weights (a head pat mostly pleases her; a body
+  tap mostly gets a pout). The same reaction never plays twice in a row.
+- **Escalation.** Three accepted taps within 4 s fluster her, then she stays calm for
+  10 s however fast the taps come. Taps within 350 ms of the last are ignored, and a
+  later tap interrupts with a 180 ms cross-fade.
+- **Shape in time.** Ease-out attack, a hold, an ease-in-out release, with the face
+  starting 40 ms after the head. Some channels play only in the first or second beat:
+  surprise opens the mouth and lifts the brows, then turns into a small smile.
+- **Motion.** Head tilts, nods and shakes add on top of the look-at, already smoothed
+  by the envelope; a velocity kick into the head spring gives the onset some
+  follow-through. The eyes counter 40 % of the yaw and 60 % of the pitch, so a nod or
+  tilt keeps her looking at you. Shy glances at the tapped spot, then looks away from
+  it; pout looks straight back at you.
+
+## D-032 · Morph panels are read from the file, and the composer caps each panel
+
+The loader keeps morph names and types but drops the editor panel byte (eyebrow,
+eye, mouth, other) that authors use to group them. We read it from the PMX or PMD
+morph table, line it up with the loader's list by index (or by name when a PMD's
+base morph is dropped), and fall back to the recognised channel, then "other".
+
+The composer uses the panels to mix layers. Reactions and speech add their weights;
+each of the brow, eye and mouth panels is then scaled so its total stays within 1,
+so stacked layers can't overdrive a mouth. While she speaks, a reaction's mouth is
+reduced by up to 80 %. Pins and previews from the expression panel are absolute and
+win by max. A pinned or previewed eye expression pauses blinking, and a reaction's
+smile or wink reduces the blink by as much as it already closes the eye.
+
+## D-033 · The expression panel is non-modal and keeps its search row out of the scroller
+
+The panel lists every morph under its author's groups, with the Japanese name, the
+English name, and what KOKORO uses it for (blinking, lip sync, reactions). Only
+material morphs get a type tag, because they recolour instead of reshaping. Tapping a
+name plays it for about 1.5 s; the slider holds it, gliding rather than jumping, and
+*Clear all* lets everything go the same way.
+
+The sheet has no scrim and is shorter than other sheets in portrait, so her face
+stays in view and she can still be tapped while you adjust her. Long-press on her, or
+the *Face* button or the E key, opens it.
+
+The search row first used `position: sticky` inside the scrolling list. In Chromium
+that made the compositor treat a 60 px band of the WebGL canvas as hidden behind it,
+so part of her body vanished while the panel was open. The row now sits between the
+header and the list.
+
+## D-034 · Lip sync from loudness and two formant peaks, gated with hysteresis
+
+The microphone feeds an AnalyserNode (FFT 1024) and nothing else: no recording,
+nothing leaves the device. It needs a secure page and stops when the tab is hidden.
+While it's live the tray stays visible, with an accent dot that swells with her
+voice.
+
+- **Gate.** RMS level against an adaptive noise floor. It opens 8 dB above the floor
+  after 30 ms and closes only below 4 dB above it, so a wavering voice doesn't
+  flicker the mouth. The floor sinks quickly to quiet moments and barely rises
+  mid-speech. If the gate stays open for more than 8 s without a pause, the floor
+  catches up, so a new fan or traffic noise stops moving her lips within about 20 s.
+- **Openness.** Loudness above the threshold through a soft knee, with a 35 ms attack
+  and a 110 ms release.
+- **Vowels.** The spectrum is smoothed across about five bins so pitch harmonics don't
+  pass as formants. F1 is the strongest peak in 200–1000 Hz and F2 the strongest from
+  just above F1 to 3 kHz. These are scored against あいうえお prototypes by distance in
+  log frequency. A new vowel must beat the current one by 12 percentage points, after
+  at least 60 ms. The mouth total is capped at 0.9, and vowels a model lacks borrow
+  あ at a fraction.
+- **Body.** A sustained word closes on a soft ん. Roughly every other stressed
+  syllable gets a small head dip (at most two a second), and the end of a phrase
+  often brings a blink.
+
+Peak picking replaced the band centroids in the plan, because centroids smear
+neighbouring formants together and confuse う with お.

@@ -2,7 +2,7 @@
  * Pointer gesture recogniser: a pure state machine fed with pointer samples
  * (timestamps injected), so it can be unit-tested with synthetic streams.
  *
- * One finger: press → tap | drag. Two fingers: pinch (scale + centre pan).
+ * One finger: press → tap | long press | drag. Two fingers: pinch (scale + centre pan).
  * After a pinch, the remaining finger does nothing until all fingers lift, so a
  * pinch never ends in an accidental orbit.
  */
@@ -19,6 +19,7 @@ export type GestureEvent =
   | { readonly type: 'press'; readonly x: number; readonly y: number }
   | { readonly type: 'tap'; readonly x: number; readonly y: number }
   | { readonly type: 'doubletap'; readonly x: number; readonly y: number }
+  | { readonly type: 'longpress'; readonly x: number; readonly y: number }
   | { readonly type: 'dragstart'; readonly x: number; readonly y: number }
   | { readonly type: 'drag'; readonly x: number; readonly y: number; readonly dx: number; readonly dy: number }
   | { readonly type: 'dragend'; readonly vx: number; readonly vy: number }
@@ -32,6 +33,8 @@ export interface GestureOptions {
   readonly slopPx: number;
   readonly doubleTapMs: number;
   readonly doubleTapSlopPx: number;
+  /** A still press this long becomes a long press (the caller's timer asks). */
+  readonly longPressMs: number;
   /** Only movement within this window counts toward release velocity. */
   readonly velocityWindowMs: number;
 }
@@ -41,6 +44,7 @@ export const DEFAULT_GESTURES: GestureOptions = {
   slopPx: 10,
   doubleTapMs: 320,
   doubleTapSlopPx: 36,
+  longPressMs: 500,
   velocityWindowMs: 64,
 };
 
@@ -116,6 +120,18 @@ export class GestureRecognizer {
       return [event];
     }
     return [];
+  }
+
+  /**
+   * Called by a timer `longPressMs` after a press. Fires only if the finger is still
+   * down, alone and unmoved; the gesture then ends as neither tap nor drag.
+   */
+  longPress(now: number): GestureEvent[] {
+    if (this.mode !== 'pending' || !this.start || this.pointers.size !== 1) return [];
+    if (now - this.start.t < this.options.longPressMs - 1) return [];
+    this.mode = 'locked';
+    this.lastTap = null;
+    return [{ type: 'longpress', x: this.start.x, y: this.start.y }];
   }
 
   up(s: PointerSample): GestureEvent[] {

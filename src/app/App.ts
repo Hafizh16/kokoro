@@ -1,12 +1,15 @@
 import { disposeMmdModel } from '@yohawing/three-mmd-loader';
-import { Quaternion, Raycaster, Vector2, Vector3, type Intersection, type Object3D } from 'three';
+import { Quaternion, Raycaster, Vector2, Vector3, type Intersection, type Object3D, type SkinnedMesh } from 'three';
 import { attachPointerInput } from '../input/pointerInput';
 import { Attention } from '../life/attention';
 import { Life, type LifeCapabilities } from '../life/Life';
 import type { LookPose } from '../life/lookAt';
+import type { ReactionId } from '../life/reactions';
+import { classifyHit, dominantBone, type HitFacts, type Region, type RegionRig } from '../life/regions';
 import { openUpload, type OpenedUpload, type UploadFile } from '../loading/archive';
 import { asKokoroError, KokoroError } from '../loading/errors';
 import { LoadCancelled, loadCharacter, phaseProgress, type LoadedCharacter } from '../loading/loadModel';
+import { alignPanels, resolvePanels } from '../loading/morphPanels';
 import { basename } from '../loading/paths';
 import { clearSession, loadSession, rememberEnabled, saveSession, setRememberEnabled } from '../loading/persistence';
 import { openZip } from '../loading/zip/zipSource';
@@ -16,7 +19,10 @@ import { eyeCenter, measureFraming } from '../stage/framing';
 import { Rng } from '../motion/rng';
 import { Stage } from '../stage/Stage';
 import { mountDebugOverlay } from '../ui/debug';
-import { Ui, type CapabilityRow } from '../ui/Ui';
+import { Ui, type CapabilityRow, type ExpressionRow } from '../ui/Ui';
+import { clamp } from '../motion/damp';
+import { LipSync, type SpeechFrame } from '../voice/lipSync';
+import { MIC_MESSAGES, MicError, Microphone } from '../voice/microphone';
 
 export type AppPhase = 'empty' | 'loading' | 'ready' | 'error';
 
@@ -26,6 +32,11 @@ interface Current {
   readonly life: Life;
   readonly eyes: Vector3;
   readonly files: readonly UploadFile[];
+  readonly regions: RegionRig;
+  /** Rest-pose head bone position and brow height (world), for tap regions. */
+  readonly headRest: Vector3;
+  readonly browY: number;
+  readonly height: number;
   remembered: boolean;
   settled: boolean;
 }
@@ -47,6 +58,29 @@ export interface LifeProbe {
   readonly springs: number;
   readonly physics: boolean;
   readonly engine: 'bullet' | 'none';
+}
+
+/** The last tap on her, for tests and the debug overlay. */
+export interface TapProbe {
+  readonly region: Region;
+  readonly reaction: ReactionId | null;
+  readonly bone: string;
+  readonly facing: number;
+  readonly side: number;
+}
+
+/** Reaction and expression state, for tests. Angles in degrees. */
+export interface FaceProbe {
+  readonly active: ReactionId | null;
+  readonly lastTap: TapProbe | null;
+  readonly taps: number;
+  readonly head: { yaw: number; pitch: number; roll: number };
+  readonly smileEyes: number;
+  /** Non-zero morph weights by name. */
+  readonly morphs: Record<string, number>;
+  readonly pinned: string[];
+  readonly blinkSuspended: boolean;
+  readonly panels: Record<string, number>;
 }
 
 /** State exposed to end-to-end tests and the debug overlay. */
@@ -72,6 +106,15 @@ export interface KokoroProbe {
   bone: (channel: string) => { position: [number, number, number]; forward: [number, number, number] } | null;
   /** Test hook: start a weight shift now. */
   shiftWeight: () => void;
+  face: () => FaceProbe | null;
+  /** Screen position (CSS px) of a mapped bone, or 'eyes'. */
+  project: (channel: string) => [number, number] | null;
+  speech: () => SpeechFrame | null;
+  mic: () => 'off' | 'starting' | 'live';
+}
+
+function isSkinned(object: Object3D): object is SkinnedMesh {
+  return (object as { isSkinnedMesh?: boolean }).isSkinnedMesh === true;
 }
 
 const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -144,6 +187,11 @@ export class App {
   private pinching = false;
   private physicsOn = localStorage.getItem(PHYSICS_KEY) !== 'off';
   private readonly attention = new Attention(new Rng());
+  private readonly mic = new Microphone();
+  private micState: 'off' | 'starting' | 'live' = 'off';
+  private lipSync = new LipSync();
+  private lastTap: TapProbe | null = null;
+  private taps = 0;
   readonly probe: KokoroProbe;
 
   constructor(stageEl: HTMLElement, uiEl: HTMLElement) {
@@ -169,6 +217,15 @@ export class App {
     };
     this.ui.onSettingsButton = () => {
       this.openSettingsSheet();
+    };
+    this.ui.onExpressionsButton = () => {
+      this.toggleExpressions();
+    };
+    this.ui.onMicButton = () => {
+      void this.toggleMic();
+    };
+    this.mic.onEnded = () => {
+      this.stopMic();
     };
 
     this.stage = new Stage(stageEl, {
@@ -202,6 +259,10 @@ export class App {
       shiftWeight: () => {
         this.current?.life.weight.shiftNow();
       },
+      face: () => this.faceProbe(),
+      project: (channel) => this.project(channel),
+      speech: () => this.current?.life.speech ?? null,
+      mic: () => this.micState,
     };
 
     attachPointerInput(this.stage.renderer.domElement, {
@@ -231,7 +292,13 @@ export class App {
       if (!document.hidden) {
         this.lastTime = performance.now();
         this.stage.quality.settle();
+      } else if (this.micState !== 'off') {
+        // Never listen from a background tab.
+        this.stopMic();
       }
+    });
+    window.addEventListener('keydown', (event) => {
+      this.onKey(event);
     });
 
     if (new URLSearchParams(location.search).has('debug')) {
@@ -342,10 +409,31 @@ export class App {
     const eyes = eyeCenter(character.model.mesh, rig.boneMap, framing);
     const bullet = character.physics.engine === 'bullet';
     const physicsBones = new Set(bullet ? character.model.rigidBodies.filter((b) => b.mode === 'dynamic' || b.mode === 'dynamicBone').map((b) => b.boneIndex) : []);
-    const life = new Life(rig, { eyeOrigin: eyes, height: framing.height - framing.floor, physicsBones });
+    const morphPanels = resolvePanels(alignPanels(character.morphPanels, rig.morphs), rig.morphMap.indices, rig.morphs.length);
+    const height = framing.height - framing.floor;
+    const life = new Life(rig, { eyeOrigin: eyes, height, physicsBones, morphPanels });
     life.springs.enabled = this.physicsOn;
     rig.physicsEnabled = this.physicsOn;
-    this.current = { character, rig, life, eyes, files, remembered: false, settled: false };
+    const b = rig.boneMap.indices;
+    const regions: RegionRig = {
+      parents: Array.from({ length: rig.boneCount }, (_, i) => rig.parentOf(i)),
+      head: b.head,
+      // A wrist's twist bone (手捩) skins the wrist itself, so it counts as the hand too.
+      wrists: [b.wristL, b.wristR]
+        .filter((i): i is number => i !== undefined)
+        .flatMap((w) => {
+          const parent = rig.parentOf(w);
+          const name = character.model.bones[parent]?.name ?? '';
+          return /捩|twist/i.test(name) ? [w, parent] : [w];
+        }),
+      hair: new Set(life.capabilities.secondaryBones),
+    };
+    const headBone = b.head === undefined ? undefined : character.model.mesh.skeleton.bones[b.head];
+    const headRest = headBone ? headBone.getWorldPosition(new Vector3()) : eyes.clone();
+    // Brows sit about a quarter of the way from the eyes to the top of the head.
+    const browY = eyes.y + 0.25 * Math.max(framing.height - eyes.y, 0);
+    this.current = { character, rig, life, eyes, files, regions, headRest, browY, height, remembered: false, settled: false };
+    if (this.ui.openSheetKind === 'expressions') this.ui.closeSheet();
     this.cameraRig.frame(framing, this.stage.aspect, true);
     const width = Math.max(framing.height - framing.floor, 1) * 0.3;
     this.stage.placeShadow(framing.centerX, framing.centerZ, framing.floor, width, width * 0.55);
@@ -469,8 +557,13 @@ export class App {
   // ── Input ────────────────────────────────────────────────────────────────
 
   private hitTest(x: number, y: number): boolean {
+    return this.pick(x, y) !== null;
+  }
+
+  /** The nearest point on her under a canvas point (CSS px), skinned pose included. */
+  private pick(x: number, y: number): Intersection | null {
     const current = this.current;
-    if (!current || this.phase !== 'ready') return false;
+    if (!current || this.phase !== 'ready') return null;
     const el = this.stage.renderer.domElement;
     this.ndc.set((x / el.clientWidth) * 2 - 1, -(y / el.clientHeight) * 2 + 1);
     this.raycaster.setFromCamera(this.ndc, this.stage.camera);
@@ -479,7 +572,79 @@ export class App {
       if ((o as { isSkinnedMesh?: boolean }).isSkinnedMesh && o.userData.mmdOutlineProxy !== true) targets.push(o);
     });
     const hits: Intersection[] = this.raycaster.intersectObjects(targets, false);
-    return hits.length > 0;
+    return hits[0] ?? null;
+  }
+
+  /**
+   * What a tap touched (D-015): the bone carrying most skin weight under the hit
+   * triangle, whether that surface faces the way her head does, and whether it is
+   * above her brows. Measured on the posed mesh, so a turned head still reads right.
+   */
+  private hitFacts(current: Current, hit: Intersection): HitFacts {
+    const mesh = hit.object;
+    let bone = -1;
+    let facing = 0;
+    if (hit.face && isSkinned(mesh)) {
+      const face = hit.face;
+      const skinIndex = mesh.geometry.getAttribute('skinIndex');
+      const skinWeight = mesh.geometry.getAttribute('skinWeight');
+      const indices: number[] = [];
+      const weights: number[] = [];
+      for (const v of [face.a, face.b, face.c]) {
+        for (let k = 0; k < skinIndex.itemSize; k++) {
+          indices.push(skinIndex.getComponent(v, k));
+          weights.push(skinWeight.getComponent(v, k));
+        }
+      }
+      bone = dominantBone(indices, weights);
+      const a = mesh.getVertexPosition(face.a, new Vector3()).applyMatrix4(mesh.matrixWorld);
+      const b = mesh.getVertexPosition(face.b, new Vector3()).applyMatrix4(mesh.matrixWorld);
+      const c = mesh.getVertexPosition(face.c, new Vector3()).applyMatrix4(mesh.matrixWorld);
+      const normal = b.sub(a).cross(c.sub(a)).normalize();
+      // Whatever the winding, the surface we hit faces the viewer.
+      if (normal.dot(this.raycaster.ray.direction) > 0) normal.negate();
+      facing = normal.dot(this.headForward(current));
+    }
+    // Undo the head's current turn, so the brow line stays on her brows.
+    const head = current.rig.boneMap.indices.head;
+    const headBone = head === undefined ? undefined : current.character.model.mesh.skeleton.bones[head];
+    const rest = hit.point.clone();
+    if (headBone) {
+      const pos = headBone.getWorldPosition(new Vector3());
+      const q = headBone.getWorldQuaternion(new Quaternion()).invert();
+      rest.sub(pos).applyQuaternion(q).add(current.headRest);
+    }
+    const inFace = rest.y < current.browY && rest.y > current.headRest.y && Math.abs(rest.x - current.headRest.x) < current.height * 0.045;
+    return { bone, facing, aboveBrows: rest.y > current.browY, inFace };
+  }
+
+  private headForward(current: Current): Vector3 {
+    const head = current.rig.boneMap.indices.head;
+    const bone = head === undefined ? undefined : current.character.model.mesh.skeleton.bones[head];
+    const forward = new Vector3(0, 0, 1);
+    return bone ? forward.applyQuaternion(bone.getWorldQuaternion(new Quaternion())) : forward;
+  }
+
+  /** A tap on her: find the region and side, and let her react. */
+  private tapCharacter(x: number, y: number): void {
+    const current = this.current;
+    const hit = this.pick(x, y);
+    if (!current || !hit) return;
+    const facts = this.hitFacts(current, hit);
+    const region = classifyHit(current.regions, facts);
+    // Side in her own frame: she faces +Z, so +X is her left.
+    const nearHead = region === 'head' || region === 'face';
+    const ref = nearHead ? current.headRest.x : current.eyes.x;
+    const side = clamp((hit.point.x - ref) / (current.height * (nearHead ? 0.05 : 0.12)), -1, 1);
+    const reaction = current.life.react(region, hit.point, side);
+    this.taps++;
+    this.lastTap = {
+      region,
+      reaction,
+      bone: current.character.model.bones[facts.bone]?.name ?? String(facts.bone),
+      facing: facts.facing,
+      side,
+    };
   }
 
   /** Turns her attention to a canvas point (CSS pixels). */
@@ -521,7 +686,11 @@ export class App {
         this.attention.release();
         break;
       case 'tap':
-        if (!onCharacter) this.ui.pokeTray();
+        if (onCharacter) this.tapCharacter(event.x, event.y);
+        else this.ui.pokeTray();
+        break;
+      case 'longpress':
+        if (onCharacter) this.openExpressions();
         break;
       case 'doubletap':
         if (!onCharacter) this.cameraRig.resetView();
@@ -560,11 +729,148 @@ export class App {
       current.settled = true;
     }
     const target = this.attention.update(dt, camera);
+    const audio = this.mic.read();
+    if (audio) {
+      const speech = this.lipSync.update(audio, dt);
+      current.life.speech = speech;
+      this.ui.setMicLevel(speech.open);
+    } else {
+      current.life.speech = null;
+    }
     current.rig.beginFrame();
-    current.life.step(dt, { target, engaged: this.attention.engaged });
+    current.life.step(dt, { target, engaged: this.attention.engaged, camera });
     current.rig.commit(this.clock);
     this.stage.render(frameMs);
     this.probe.frames++;
+  }
+
+  // ── Expressions and voice ───────────────────────────────────────────────
+
+  private toggleExpressions(): void {
+    if (this.ui.openSheetKind === 'expressions') this.ui.closeSheet();
+    else this.openExpressions();
+  }
+
+  private openExpressions(): void {
+    const current = this.current;
+    if (!current) return;
+    const { rig, life } = current;
+    const m = rig.morphMap.indices;
+    const roles = new Map<number, string>();
+    for (const recipe of life.recipes.values()) for (const c of recipe.channels) roles.set(c.morph, 'Reactions');
+    for (const ch of ['a', 'i', 'u', 'e', 'o', 'n'] as const) {
+      const i = m[ch];
+      if (i !== undefined) roles.set(i, 'Lip sync');
+    }
+    const blink = life.capabilities.blink;
+    const blinkChannels = blink === 'blink' ? (['blink'] as const) : blink === 'blink-pair' ? (['blinkL', 'blinkR'] as const) : blink === 'wink-pair' ? (['winkL', 'winkR'] as const) : [];
+    for (const ch of blinkChannels) {
+      const i = m[ch];
+      if (i !== undefined) roles.set(i, 'Blinking');
+    }
+    // Only material morphs get a tag: they recolour rather than reshape, which can surprise.
+    const kinds: Partial<Record<string, string>> = { material: 'material' };
+    const rows: ExpressionRow[] = rig.morphs
+      .filter((morph) => morph.kind !== 'base')
+      .map((morph) => ({
+        index: morph.index,
+        name: morph.name,
+        englishName: morph.englishName,
+        panel: life.panels[morph.index] ?? 'other',
+        kind: kinds[morph.kind] ?? null,
+        role: roles.get(morph.index) ?? null,
+        pinned: life.expressions.pinned(morph.index),
+      }));
+    this.ui.showExpressionSheet(rows, {
+      preview: (index) => {
+        this.current?.life.expressions.preview(index);
+      },
+      pin: (index, weight) => {
+        this.current?.life.expressions.pin(index, weight);
+      },
+      clear: () => {
+        this.current?.life.expressions.clear();
+      },
+      close: () => undefined,
+    });
+  }
+
+  private async toggleMic(): Promise<void> {
+    if (this.micState === 'live') {
+      this.stopMic();
+      return;
+    }
+    if (this.micState === 'starting') return;
+    this.micState = 'starting';
+    this.ui.setMicState('starting');
+    try {
+      await this.mic.start();
+      this.lipSync = new LipSync();
+      this.micState = 'live';
+      this.ui.setMicState('live');
+      this.ui.toast('Listening. Your voice stays on this device and is never recorded.', 'info', 3600);
+    } catch (error) {
+      this.micState = 'off';
+      this.ui.setMicState('off');
+      this.ui.toast(error instanceof MicError ? error.message : MIC_MESSAGES.failed, 'warn');
+    }
+  }
+
+  private stopMic(): void {
+    this.mic.stop();
+    this.micState = 'off';
+    this.ui.setMicState('off');
+    if (this.current) this.current.life.speech = null;
+  }
+
+  private onKey(event: KeyboardEvent): void {
+    if (event.metaKey || event.ctrlKey || event.altKey || event.repeat) return;
+    const target = event.target;
+    if (target instanceof HTMLElement && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))) return;
+    if (this.phase !== 'ready') return;
+    const key = event.key.toLowerCase();
+    if (key === 'e') this.toggleExpressions();
+    else if (key === 'm') void this.toggleMic();
+  }
+
+  private project(channel: string): [number, number] | null {
+    const current = this.current;
+    if (!current) return null;
+    let point: Vector3;
+    if (channel === 'eyes') point = current.eyes.clone();
+    else {
+      const bone = this.boneProbe(channel);
+      if (!bone) return null;
+      point = new Vector3(...bone.position);
+    }
+    point.project(this.stage.camera);
+    const el = this.stage.renderer.domElement;
+    return [((point.x + 1) / 2) * el.clientWidth, ((1 - point.y) / 2) * el.clientHeight];
+  }
+
+  private faceProbe(): FaceProbe | null {
+    const current = this.current;
+    if (!current) return null;
+    const { life, rig } = current;
+    const morphs: Record<string, number> = {};
+    rig.morphs.forEach((m) => {
+      const w = rig.morphWeight(m.index);
+      if (w > 0.001) morphs[m.name] = Math.round(w * 1000) / 1000;
+    });
+    const panels: Record<string, number> = {};
+    for (const p of life.panels) panels[p] = (panels[p] ?? 0) + 1;
+    const r = life.reactionMotion;
+    return {
+      active: life.reactions.active,
+      lastTap: this.lastTap,
+      taps: this.taps,
+      head: { yaw: r.headYaw * RAD, pitch: r.headPitch * RAD, roll: r.headRoll * RAD },
+      smileEyes: life.smileEyes,
+      morphs,
+      pinned: life.expressions.pinnedMorphs.map((i) => rig.morphs[i]?.name ?? String(i)),
+      blinkSuspended: life.blinkSuspended,
+      panels,
+    };
   }
 
   private lifeProbe(): LifeProbe | null {
@@ -624,6 +930,8 @@ export class App {
       blinks: this.current?.life.blink.blinks ?? 0,
       breath: `${(this.current?.life.breath.bpm ?? 0).toFixed(1)} /min`,
       gaze: this.attention.state,
+      reaction: this.lastTap ? `${this.lastTap.region} → ${this.lastTap.reaction ?? 'ignored'}` : '-',
+      voice: this.current?.life.speech ? `${this.current.life.speech.db.toFixed(0)} dB (floor ${this.current.life.speech.floor.toFixed(0)})${this.current.life.speech.active ? ' speaking' : ''}` : 'off',
       physics: this.current ? `${this.current.character.physics.engine}${this.physicsOn ? '' : ' (off)'}` : '-',
       yaw: (cam.yaw * 180) / Math.PI,
       pitch: (cam.pitch * 180) / Math.PI,

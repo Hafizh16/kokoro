@@ -197,22 +197,22 @@ within seconds, and the camera feels good in the hand.
 
 **Scope**
 
-- [ ] Hit-testing: skinned raycast → dominant bone → region (head, face, hand, body).
-- [ ] Reaction recipes:
+- [x] Hit-testing: skinned raycast → dominant bone → region (head, face, hand, body).
+- [x] Reaction recipes:
   - pleased, surprised, shy, pout, and flustered (escalation);
   - fallbacks for missing morphs;
   - envelopes with impulse-driven head follow-through;
   - gaze overrides (for example, looking at her tapped hand).
-- [ ] `reactionSelector.ts`:
+- [x] Reaction selector (`life/reactions.ts`):
   - region weights and capability filtering;
   - no immediate repeat;
   - escalation with decay, debounce and interrupt.
-- [ ] Expression panel:
+- [x] Expression panel:
   - every morph, grouped by panel, with Japanese and English names and type tags;
   - tap to preview;
   - slider to pin, and *Clear all*;
   - search.
-- [ ] Mic mode:
+- [x] Mic mode:
   - permission flow and live indicator;
   - adaptive noise gate;
   - asymmetric openness smoothing;
@@ -221,7 +221,7 @@ within seconds, and the camera feels good in the hand.
   - auto-stop when the page is hidden;
   - a clear explanation where the mic is unavailable (for example, the artifact
     sandbox).
-- [ ] Composer rules for blink × smile-eyes, and speech × reaction mouth.
+- [x] Composer rules for blink × smile-eyes, and speech × reaction mouth.
 
 **Tests**
 
@@ -244,10 +244,11 @@ within seconds, and the camera feels good in the hand.
 
 1. Tap her head, cheek, hand and body, several times each.
 2. Tap rapidly five times, then wait 10 seconds and tap again.
-3. Long-press her (or tap *Expressions*). Preview にこり, then pin あ at 50 %.
-4. Turn on *Mic* (channel A or C), say "aiueo" slowly, then talk normally, then stay
-   silent.
-5. Background the app while the mic is on: the mic indicator turns off.
+3. Long-press her (or tap *Face*). Tap にこり to preview it, then slide あ to about
+   half. Close the panel: あ stays. Reopen it and tap *Clear all*.
+4. Tap *Voice* and allow the microphone. Say "a, i, u, e, o" slowly, then talk
+   normally, then stay silent.
+5. Switch to another app while the microphone is on, then come back: *Voice* is off.
 
 ---
 

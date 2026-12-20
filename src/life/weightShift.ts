@@ -16,6 +16,7 @@ export class WeightShift {
   private from: number;
   private to: number;
   private start = -Infinity;
+  private forced = false;
   private duration = 1.4;
   private readonly noise: SmoothNoise;
 
@@ -28,8 +29,10 @@ export class WeightShift {
   }
 
   /** Forces the next shift to start now, for tests and reactions. */
+  /** Starts a shift onto the other leg now (never a settle to the middle). */
   shiftNow(): void {
     this.next = this.time;
+    this.forced = true;
   }
 
   update(dt: number): number {
@@ -37,7 +40,9 @@ export class WeightShift {
     if (this.time >= this.next) {
       this.from = this.side;
       // Usually the other leg; sometimes a settle back toward the middle.
-      this.to = this.rng.chance(0.18) ? this.rng.range(-0.25, 0.25) : -Math.sign(this.side || 1) * this.rng.range(0.55, 1);
+      const settle = !this.forced && this.rng.chance(0.18);
+      this.forced = false;
+      this.to = settle ? this.rng.range(-0.25, 0.25) : -Math.sign(this.side || 1) * this.rng.range(0.55, 1);
       this.start = this.time;
       this.duration = this.rng.vary(1.4, 0.2);
       this.next = this.time + this.rng.range(8, 20);

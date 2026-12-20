@@ -5,6 +5,7 @@ import { builtinToonUrl } from './builtinToons';
 import { KokoroError, loadErrors } from './errors';
 import { readModelHeader, type ModelHeader } from './modelHeader';
 import { basename, extname } from './paths';
+import { readMorphPanels, type MorphPanelRecord } from './morphPanels';
 import { summarizePhysics, type PhysicsSummary } from './physicsScan';
 import { sniffBytes } from './sniff';
 import { prepareTexture } from './textureBlob';
@@ -45,6 +46,8 @@ export interface LoadedCharacter {
   readonly diagnostics: readonly string[];
   readonly loadMs: number;
   readonly physics: PhysicsReport;
+  /** Each morph's name and editor panel, read from the file (null if unreadable). */
+  readonly morphPanels: readonly MorphPanelRecord[] | null;
 }
 
 /** How hair and cloth will move: real Bullet physics, or our spring fallback. */
@@ -222,6 +225,8 @@ export async function loadCharacter(vfs: Vfs, options: LoadOptions): Promise<Loa
 
   // Models with dynamic rigid bodies get Bullet; the rest use the spring fallback.
   const summary = header.format === 'pmx' ? summarizePhysics(bytes) : null;
+  const morphPanels = readMorphPanels(bytes, header.format);
+  if (!morphPanels) diagnostics.push('Morph panels unreadable; expressions are grouped by name instead.');
   let backend: MmdPhysicsBackend | null = null;
   let problem: string | null = null;
   if (summary && summary.dynamicBodies > 0) {
@@ -270,6 +275,7 @@ export async function loadCharacter(vfs: Vfs, options: LoadOptions): Promise<Loa
     diagnostics,
     loadMs: performance.now() - started,
     physics: { summary, engine: backend ? 'bullet' : 'none', problem },
+    morphPanels,
   };
 }
 

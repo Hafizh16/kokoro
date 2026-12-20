@@ -28,6 +28,30 @@ describe('GestureRecognizer', () => {
     expect(types(g.up({ id: 1, x: 10, y: 10, t: 800 }))).toEqual(['release']);
   });
 
+  it('fires a long press for a still finger, and then no tap', () => {
+    const g = new GestureRecognizer();
+    g.down({ id: 1, x: 10, y: 10, t: 0 });
+    expect(types(g.longPress(300))).toEqual([]);
+    g.move({ id: 1, x: 13, y: 12, t: 400 });
+    expect(g.longPress(500)).toEqual([{ type: 'longpress', x: 10, y: 10 }]);
+    expect(types(g.up({ id: 1, x: 13, y: 12, t: 700 }))).toEqual(['release']);
+  });
+
+  it('does not long-press a drag, a pinch or a lifted finger', () => {
+    const drag = new GestureRecognizer();
+    drag.down({ id: 1, x: 10, y: 10, t: 0 });
+    drag.move({ id: 1, x: 60, y: 10, t: 100 });
+    expect(drag.longPress(500)).toEqual([]);
+    const pinch = new GestureRecognizer();
+    pinch.down({ id: 1, x: 10, y: 10, t: 0 });
+    pinch.down({ id: 2, x: 90, y: 10, t: 10 });
+    expect(pinch.longPress(500)).toEqual([]);
+    const lifted = new GestureRecognizer();
+    lifted.down({ id: 1, x: 10, y: 10, t: 0 });
+    lifted.up({ id: 1, x: 10, y: 10, t: 100 });
+    expect(lifted.longPress(500)).toEqual([]);
+  });
+
   it('starts a drag after the slop distance and reports release velocity', () => {
     const g = new GestureRecognizer();
     g.down({ id: 1, x: 0, y: 0, t: 0 });

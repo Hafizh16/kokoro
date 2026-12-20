@@ -2,7 +2,8 @@
 
 A companion that lives in your browser. Bring your own MMD model (`.pmx` or `.pmd`
 plus its textures) and she stands in a warm little studio: relaxed, correctly coloured,
-breathing, blinking and noticing you.
+breathing, blinking, noticing you, reacting when you tap her, and talking along
+with your voice.
 
 It is built for tablets and phones first, and works with a mouse too.
 
@@ -26,13 +27,27 @@ it off and forget her under *Settings*.
    eyes first, then head, and for big moves her shoulders. She keeps watching while
    you orbit the camera. Lift your finger and her gaze lingers, then comes back to you.
 
+   Tap her and she reacts, differently for her head, face, hands and body: pleased,
+   surprised, shy, a small pout. She never does the same thing twice in a row, and a
+   quick run of taps flusters her before she settles again.
+
+   The tray at the bottom (tap the background to show it):
+
+   - **Face** opens the expression panel, as does a long-press on her. Every morph is
+     listed under its author's groups. Tap a name to see it, or slide to hold it while
+     you look at her.
+   - **Voice** turns on lip sync. Talk and her mouth follows, with rough vowel shapes,
+     small nods and a blink at the end of a phrase. Your voice is analysed on the
+     device and never recorded. The button stays visible and lit while the microphone
+     is on, and it switches off when you leave the tab.
    - **Model** shows what she can do on this rig, and what had to be approximated.
    - **Settings** has *Hair and cloth motion* (real Bullet physics if the model has
      physics bodies, otherwise a light spring on its hair and ribbon bones) and
      *Remember her on this device*.
 
 On a desktop you can also drop a zip or a folder onto the page. She follows the mouse
-pointer. The mouse wheel zooms, and double-click resets.
+pointer. The mouse wheel zooms, double-click resets, **E** opens the expression panel
+and **M** toggles the microphone.
 
 Add `?debug` to the URL for a small overlay showing frame time, quality tier, draw
 calls and rig facts.

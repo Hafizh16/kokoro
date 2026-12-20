@@ -15,6 +15,9 @@ const paths = {
   info: '<circle cx="12" cy="12" r="8.25"/><path d="M12 11v5"/><path d="M12 7.9v.1"/>',
   sliders:
     '<path d="M4.5 7h8.25"/><path d="M17.25 7h2.25"/><circle cx="15" cy="7" r="2.25"/><path d="M4.5 12h2.75"/><path d="M11.75 12h7.75"/><circle cx="9.5" cy="12" r="2.25"/><path d="M4.5 17h9.25"/><path d="M18.25 17h1.25"/><circle cx="16" cy="17" r="2.25"/>',
+  face: '<circle cx="12" cy="12" r="8.25"/><path d="M9.25 10v.6"/><path d="M14.75 10v.6"/><path d="M8.9 14.2c.8 1.15 1.85 1.75 3.1 1.75s2.3-.6 3.1-1.75"/>',
+  mic: '<rect x="9" y="3.75" width="6" height="10.5" rx="3"/><path d="M6 11.25a6 6 0 0 0 12 0"/><path d="M12 17.25v3"/>',
+  search: '<circle cx="10.75" cy="10.75" r="5.75"/><path d="M15 15l4.5 4.5"/>',
 } as const;
 
 export type IconName = keyof typeof paths;

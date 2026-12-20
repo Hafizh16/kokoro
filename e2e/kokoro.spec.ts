@@ -337,3 +337,128 @@ test.describe('she is alive (M2)', () => {
     expect(Math.max(turn, moved)).toBeGreaterThan(0.5);
   });
 });
+
+async function face(page: Page) {
+  const f = await page.evaluate(() => window.__kokoro?.face() ?? null);
+  if (!f) throw new Error('no face probe');
+  return f;
+}
+
+/** Screen points on her, from bone projections: face, crown, a hand, the chest. */
+async function spots(page: Page): Promise<Record<'face' | 'crown' | 'hand' | 'chest', [number, number]>> {
+  return page.evaluate(() => {
+    const k = window.__kokoro;
+    const eyes = k?.project('eyes');
+    const head = k?.project('head');
+    const wrist = k?.project('wristL');
+    const elbow = k?.project('elbowL');
+    const chest = k?.project('upperBody2') ?? k?.project('upperBody');
+    if (!eyes || !head || !wrist || !elbow || !chest) throw new Error('projection failed');
+    const d = head[1] - eyes[1];
+    // A little past the wrist joint, toward the fingers.
+    const hand: [number, number] = [wrist[0] + (wrist[0] - elbow[0]) * 0.2, wrist[1] + (wrist[1] - elbow[1]) * 0.2];
+    return {
+      face: [eyes[0], eyes[1] + d * 0.45],
+      crown: [eyes[0], eyes[1] - d * 1.1],
+      hand,
+      chest: [chest[0], chest[1] - d * 0.5],
+    };
+  });
+}
+
+test.describe('she responds (M3)', () => {
+  test.skip(!hasPrivateModel, 'needs private-models/aigis_p3r_v1_7.zip');
+
+  test('taps get gentle reactions by region; three quick taps fluster her, then she settles', async ({ page }) => {
+    await open(page);
+    await upload(page, privateZip());
+    await page.waitForTimeout(500);
+    const at = await spots(page);
+    const seen: string[] = [];
+    for (const [name, region] of [['face', 'face'], ['crown', 'head'], ['hand', 'hand']] as const) {
+      await page.mouse.click(...at[name]);
+      const f = await face(page);
+      expect(f.lastTap?.region, JSON.stringify(f.lastTap)).toBe(region);
+      expect(f.lastTap?.reaction).not.toBeNull();
+      expect(f.active).not.toBeNull();
+      seen.push(f.lastTap?.reaction ?? '');
+      await page.waitForTimeout(700);
+    }
+    // Never the same twice in a row, and the third quick tap flusters her.
+    expect(seen[0]).not.toBe(seen[1]);
+    expect(seen[2]).toBe('flustered');
+    // She settles back to her idle face.
+    await page.waitForFunction(() => window.__kokoro?.face()?.active === null, null, { timeout: 8000 });
+    await page.waitForTimeout(400);
+    const calm = await face(page);
+    for (const name of ['笑い', 'にこり', 'ω', '困る', 'あ']) expect(calm.morphs[name] ?? 0).toBeLessThan(0.05);
+    // A body tap is still a reaction, never anything more.
+    await page.mouse.click(...at.chest);
+    expect((await face(page)).lastTap?.region).toBe('body');
+  });
+
+  test('long-press opens Expressions: grouped, previews, holds, and lets go', async ({ page }) => {
+    await open(page);
+    await upload(page, privateZip());
+    await page.waitForTimeout(400);
+    const at = await spots(page);
+    await page.mouse.move(...at.chest);
+    await page.mouse.down();
+    await page.waitForTimeout(700);
+    await page.mouse.up();
+    const sheet = page.getByRole('dialog', { name: 'Expressions' });
+    await expect(sheet).toBeVisible();
+    expect(await face(page).then((f) => f.lastTap)).toBeNull();
+    for (const [title, n] of [['Eyebrows', 18], ['Eyes', 6], ['Mouth', 9], ['Other', 1]] as const) {
+      await expect(sheet.locator('.expr-group__title', { hasText: title })).toContainText(String(n));
+    }
+
+    // Tap a name: it plays briefly and pauses blinking while the eyes are busy.
+    await sheet.getByRole('button', { name: 'Preview 笑い' }).click();
+    await page.waitForTimeout(400);
+    let f = await face(page);
+    expect(f.morphs['笑い'] ?? 0).toBeGreaterThan(0.6);
+    expect(f.blinkSuspended).toBe(true);
+    await page.waitForTimeout(1800);
+    expect((await face(page)).morphs['笑い'] ?? 0).toBeLessThan(0.05);
+
+    // Slide to hold; it stays after the sheet closes, and the slider remembers.
+    await sheet.getByRole('slider', { name: 'Hold ウィンク', exact: true }).fill('70');
+    await page.waitForTimeout(600);
+    f = await face(page);
+    expect(f.pinned).toEqual(['ウィンク']);
+    expect(f.morphs['ウィンク']).toBeCloseTo(0.7, 1);
+    await page.keyboard.press('Escape');
+    await expect(sheet).toBeHidden();
+    await page.waitForTimeout(300);
+    expect((await face(page)).morphs['ウィンク']).toBeCloseTo(0.7, 1);
+    await page.keyboard.press('e');
+    await expect(sheet.getByRole('slider', { name: 'Hold ウィンク', exact: true })).toHaveValue('70');
+
+    // Search narrows the list; the canvas stays live beside the sheet.
+    await sheet.getByRole('searchbox', { name: 'Search expressions' }).fill('trouble');
+    await expect(sheet.locator('.expr:not([hidden])')).toHaveCount(3);
+    await sheet.getByRole('searchbox', { name: 'Search expressions' }).fill('');
+    await page.mouse.click(...at.face);
+    expect((await face(page)).lastTap?.region).toBe('face');
+
+    await sheet.getByRole('button', { name: 'Clear all' }).click();
+    await page.waitForTimeout(900);
+    f = await face(page);
+    expect(f.pinned).toEqual([]);
+    expect(f.morphs['ウィンク'] ?? 0).toBeLessThan(0.02);
+    await expect(sheet.getByRole('button', { name: 'Clear all' })).toBeDisabled();
+  });
+});
+
+test.describe('lip sync without permission', () => {
+  test.skip(!hasPrivateModel, 'needs private-models/aigis_p3r_v1_7.zip');
+
+  test('a refused microphone says how to allow it', async ({ page }) => {
+    await open(page);
+    await upload(page, privateZip());
+    await page.keyboard.press('m');
+    await expect(page.getByText(/Microphone access is blocked|No microphone found/)).toBeVisible();
+    expect(await page.evaluate(() => window.__kokoro?.mic())).toBe('off');
+  });
+});
